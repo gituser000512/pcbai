@@ -180,9 +180,14 @@ class RoutingGrid:
         grid = cls(b.min_x, b.min_y, b.max_x, b.max_y, res_mm=res_mm, layers=layers)
         inflate = clearance_mm + trace_width_mm / 2.0
 
-        # Mark pads (respecting shape and rotation)
+        # Mark pads (respecting shape, rotation, and NPTH hole clearance)
         for fp in board.footprints:
             for pad in fp.pads:
+                if pad.pad_type == "np_thru_hole" or (pad.drill_mm > 0 and pad.net_code == 0 and pad.width_mm <= pad.drill_mm + 1e-3):
+                    npth_r = pad.drill_mm / 2.0 + 0.25 + trace_width_mm / 2.0
+                    for lyr in layers:
+                        grid.mark_circle(grid.layer_to_idx[lyr], pad.x_mm, pad.y_mm, npth_r, -1)
+                    continue
                 pad_layers = layers if "*.Cu" in pad.layers else [l for l in pad.layers if l in grid.layer_to_idx]
                 nc = pad.net_code if pad.net_code > 0 else -1
                 shape = (pad.shape or "rect").lower()

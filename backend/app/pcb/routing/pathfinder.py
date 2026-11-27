@@ -35,6 +35,7 @@ def find_path(
     max_expansions: int = 80000,
     stats: Optional[Dict[str, int]] = None,
     deadline: Optional[float] = None,
+    history_cost: Optional[Dict[Tuple[int, int, int], float]] = None,
 ) -> Optional[List[Tuple[int, int, int]]]:
     """Find a deterministic path [(layer_idx, gx, gy), ...] using 3D A*."""
     sx, sy = grid.to_grid(start_x, start_y)
@@ -98,7 +99,8 @@ def find_path(
                 continue
             nxt = (cl, nx, ny)
             t_pen = turn_cost if (prev_dir is not None and prev_dir != (dx, dy)) else 0.0
-            tentative_g = cur_g + step_cost + t_pen
+            h_pen = history_cost.get(nxt, 0.0) if history_cost else 0.0
+            tentative_g = cur_g + step_cost + t_pen + h_pen
             if tentative_g < g_score.get(nxt, float("inf")):
                 g_score[nxt] = tentative_g
                 came_from[nxt] = current

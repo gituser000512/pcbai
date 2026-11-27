@@ -92,6 +92,16 @@ def route_board(
     current_conn = conn_before
     failed_pairs: set[Tuple[int, str, str, str, str]] = set()
     protected_nets: set[str] = set(cfg.protected_net_names or [])
+    history_cost: Dict[Tuple[int, int, int], float] = {}
+    best_score: Tuple[int, int, int] = (
+        int(conn_before.get("fully_connected_nets", 0)),
+        -int(conn_before.get("incomplete_nets", 0)),
+        0,
+    )
+    best_tracks: List[TrackSegment] = list(work_board.tracks)
+    best_vias: List[Via] = list(work_board.vias)
+    best_gen_tracks: List[TrackSegment] = []
+    best_gen_vias: List[Via] = []
 
     if cfg.rule_manager is not None:
         unsupported = cfg.rule_manager.get_unsupported_mandatory_rules()
@@ -218,6 +228,7 @@ def route_board(
             max_expansions=min(80000, remaining_budget),
             stats=path_stats,
             deadline=deadline,
+            history_cost=history_cost,
         )
         work_used += path_stats.get("expansions", 0)
 
@@ -312,6 +323,8 @@ def route_board(
 
         ok, err = validate_route(work_board, new_tracks, new_vias, net_id, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm)
         if not ok:
+            for pt in path:
+                history_cost[pt] = history_cost.get(pt, 0.0) + 2.0
             routes_failed += 1
             failed_pairs.add(key)
             validation_errors.append(f"Net {net_name}: {err}")
@@ -363,6 +376,17 @@ def route_board(
                             net_id,
                         )
             current_conn = analyze_board_connectivity(work_board)
+            cur_score = (
+                int(current_conn.get("fully_connected_nets", 0)),
+                -int(current_conn.get("incomplete_nets", 0)),
+                -len(generated_vias),
+            )
+            if cur_score > best_score:
+                best_score = cur_score
+                best_tracks = list(work_board.tracks)
+                best_vias = list(work_board.vias)
+                best_gen_tracks = list(generated_tracks)
+                best_gen_vias = list(generated_vias)
         else:
             failed_pairs.add(key)
 
