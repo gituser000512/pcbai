@@ -1166,6 +1166,7 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
                 highlightedNet={selectedNet}
                 onSelectNet={setSelectedNet}
                 onSelectObject={setSelectedObject}
+                onToggleLayer={toggleLayer}
                 theme="light"
                 hideHeader={true}
               />

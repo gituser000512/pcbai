@@ -290,6 +290,29 @@ export async function analyzeBoard(boardId: string): Promise<BoardAnalysis> {
   return normBoardAnalysis(await res.json());
 }
 
+export async function uploadProject(params: {
+  pcbFile: File;
+  proFile?: File | null;
+  schFile?: File | null;
+  druFile?: File | null;
+  boardName?: string;
+  mode?: "quick" | "project";
+}) {
+  const fd = new FormData();
+  fd.append("pcb_file", params.pcbFile);
+  if (params.proFile) fd.append("pro_file", params.proFile);
+  if (params.schFile) fd.append("sch_file", params.schFile);
+  if (params.druFile) fd.append("dru_file", params.druFile);
+  fd.append("board_name", params.boardName ?? "");
+  fd.append("mode", params.mode ?? "project");
+  const res = await fetch(`${API_BASE}/pcb/upload-project`, { method: "POST", body: fd });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || "Project upload failed");
+  }
+  return res.json();
+}
+
 export async function routeBoard(
   boardId: string,
   params?: { strategy?: string; max_passes?: number; threads?: number }

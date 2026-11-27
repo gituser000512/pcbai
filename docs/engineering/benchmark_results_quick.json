@@ -1,0 +1,94 @@
+[
+  {
+    "board": "Trackball",
+    "profile": "Quick",
+    "elapsed_s": 14.694,
+    "peak_mem_mb": 11.55,
+    "eligible_nets": 28,
+    "initially_incomplete_nets": 8,
+    "finally_incomplete_nets": 8,
+    "fully_connected_nets": 20,
+    "net_completion_pct": null,
+    "routes_attempted": 49,
+    "routes_succeeded": 47,
+    "routes_failed": 2,
+    "generated_tracks": 84,
+    "generated_vias": 4,
+    "pre_drc_violations": 49,
+    "applied_rules": {
+      "track_width_mm": 0.2,
+      "clearance_mm": 0.2,
+      "via_size_mm": 0.6,
+      "via_drill_mm": 0.3
+    }
+  },
+  {
+    "board": "Eurosynth",
+    "profile": "Quick",
+    "elapsed_s": 13.704,
+    "peak_mem_mb": 9.19,
+    "eligible_nets": 40,
+    "initially_incomplete_nets": 4,
+    "finally_incomplete_nets": 4,
+    "fully_connected_nets": 36,
+    "net_completion_pct": null,
+    "routes_attempted": 90,
+    "routes_succeeded": 84,
+    "routes_failed": 6,
+    "generated_tracks": 141,
+    "generated_vias": 10,
+    "pre_drc_violations": 94,
+    "applied_rules": {
+      "track_width_mm": 0.2,
+      "clearance_mm": 0.2,
+      "via_size_mm": 0.6,
+      "via_drill_mm": 0.3
+    }
+  },
+  {
+    "board": "USB2Speakon",
+    "profile": "Quick",
+    "elapsed_s": 20.951,
+    "peak_mem_mb": 2.76,
+    "eligible_nets": 46,
+    "initially_incomplete_nets": 19,
+    "finally_incomplete_nets": 19,
+    "fully_connected_nets": 27,
+    "net_completion_pct": null,
+    "routes_attempted": 101,
+    "routes_succeeded": 66,
+    "routes_failed": 35,
+    "generated_tracks": 68,
+    "generated_vias": 2,
+    "pre_drc_violations": 153,
+    "applied_rules": {
+      "track_width_mm": 0.2,
+      "clearance_mm": 0.2,
+      "via_size_mm": 0.6,
+      "via_drill_mm": 0.3
+    }
+  },
+  {
+    "board": "ZX-Sizif",
+    "profile": "Quick",
+    "elapsed_s": 28.867,
+    "peak_mem_mb": 18.58,
+    "eligible_nets": 180,
+    "initially_incomplete_nets": 164,
+    "finally_incomplete_nets": 164,
+    "fully_connected_nets": 16,
+    "net_completion_pct": null,
+    "routes_attempted": 57,
+    "routes_succeeded": 16,
+    "routes_failed": 41,
+    "generated_tracks": 50,
+    "generated_vias": 1,
+    "pre_drc_violations": 605,
+    "applied_rules": {
+      "track_width_mm": 0.2,
+      "clearance_mm": 0.2,
+      "via_size_mm": 0.6,
+      "via_drill_mm": 0.3
+    }
+  }
+]

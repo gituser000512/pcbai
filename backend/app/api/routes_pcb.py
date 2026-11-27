@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import os
+from fastapi import Form
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -89,6 +90,132 @@ async def upload_pcb(file: UploadFile = File(...)):
         "size_bytes": len(content),
         "status": "UPLOADED",
         "message": "KiCad PCB uploaded and validated successfully.",
+    }
+
+
+@router.post("/pcb/upload-project")
+async def upload_kicad_project(
+    pcb_file: UploadFile = File(...),
+    pro_file: Optional[UploadFile] = File(None),
+    sch_file: Optional[UploadFile] = File(None),
+    dru_file: Optional[UploadFile] = File(None),
+    board_name: str = Form(""),
+    mode: str = Form("project"),
+):
+    """Upload a complete KiCad project (.kicad_pcb + .kicad_pro + optional .kicad_sch/.kicad_dru) up to 100 MB."""
+    max_total_bytes = 100 * 1024 * 1024
+    if not pcb_file.filename or not pcb_file.filename.endswith(".kicad_pcb"):
+        raise HTTPException(status_code=400, detail="A .kicad_pcb file is required.")
+    if mode == "project" and (pro_file is None or not pro_file.filename or not pro_file.filename.endswith(".kicad_pro")):
+        raise HTTPException(status_code=400, detail="A .kicad_pro file is required for Project Upload.")
+    if sch_file is not None and sch_file.filename and not sch_file.filename.endswith(".kicad_sch"):
+        raise HTTPException(status_code=400, detail="Schematic file must have a .kicad_sch extension.")
+    if dru_file is not None and dru_file.filename and not dru_file.filename.endswith(".kicad_dru"):
+        raise HTTPException(status_code=400, detail="Custom design rules file must have a .kicad_dru extension.")
+
+    pcb_bytes = await pcb_file.read()
+    pro_bytes = await pro_file.read() if pro_file else b""
+    sch_bytes = await sch_file.read() if sch_file else b""
+    dru_bytes = await dru_file.read() if dru_file else b""
+    total_bytes = len(pcb_bytes) + len(pro_bytes) + len(sch_bytes) + len(dru_bytes)
+    if total_bytes > max_total_bytes:
+        raise HTTPException(status_code=413, detail=f"Combined upload size ({total_bytes} bytes) exceeds 100 MB limit.")
+
+    try:
+        pcb_text = pcb_bytes.decode("utf-8", errors="replace")
+        PCBParser.from_string(pcb_text, filename=pcb_file.filename)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to parse KiCad PCB: {e}")
+
+    meta = StorageService.save_upload(pcb_file.filename, pcb_bytes)
+    board_id = meta["board_id"]
+    board_path = StorageService.get_board_path(board_id)
+    applied_rules: Dict[str, Any] = {}
+    rule_source = "default"
+    cfg = _get_or_init_setup(board_id)
+    setup_modified = False
+
+    if pro_bytes:
+        pro_path = board_path.with_suffix(".kicad_pro") if board_path else None
+        if pro_path:
+            pro_path.write_bytes(pro_bytes)
+        try:
+            try:
+                from app.pcb.kicad_pro_parser import parse_kicad_pro
+            except ImportError:
+                from backend.app.pcb.kicad_pro_parser import parse_kicad_pro
+            if pro_path:
+                pro_data = parse_kicad_pro(pro_path)
+                if pro_data.min_track_width_mm:
+                    cfg.track_width_mm = float(pro_data.min_track_width_mm)
+                    cfg.sources["track_width_mm"] = "imported"
+                    setup_modified = True
+                if pro_data.min_clearance_mm:
+                    cfg.clearance_mm = float(pro_data.min_clearance_mm)
+                    cfg.sources["clearance_mm"] = "imported"
+                    setup_modified = True
+                if pro_data.min_via_diameter_mm:
+                    cfg.via_diameter_mm = float(pro_data.min_via_diameter_mm)
+                    cfg.sources["via_diameter_mm"] = "imported"
+                    setup_modified = True
+                if pro_data.min_via_drill_mm:
+                    cfg.via_drill_mm = float(pro_data.min_via_drill_mm)
+                    cfg.sources["via_drill_mm"] = "imported"
+                    setup_modified = True
+                if pro_data.min_edge_clearance_mm:
+                    cfg.edge_clearance_mm = float(pro_data.min_edge_clearance_mm)
+                    cfg.sources["edge_clearance_mm"] = "imported"
+                    setup_modified = True
+                applied_rules["project"] = {
+                    "min_track_width_mm": pro_data.min_track_width_mm,
+                    "min_clearance_mm": pro_data.min_clearance_mm,
+                    "min_via_diameter_mm": pro_data.min_via_diameter_mm,
+                    "min_via_drill_mm": pro_data.min_via_drill_mm,
+                    "min_edge_clearance_mm": pro_data.min_edge_clearance_mm,
+                    "net_classes": pro_data.net_classes,
+                }
+                rule_source = "kicad_pro"
+        except Exception as e:
+            applied_rules["project_warning"] = str(e)
+
+    if dru_bytes:
+        dru_path = board_path.with_suffix(".kicad_dru") if board_path else None
+        if dru_path:
+            dru_path.write_bytes(dru_bytes)
+        try:
+            try:
+                from app.pcb.kicad_dru_parser import parse_kicad_dru
+            except ImportError:
+                from backend.app.pcb.kicad_dru_parser import parse_kicad_dru
+            if dru_path:
+                dru_data = parse_kicad_dru(dru_path)
+                applied_rules["custom_dru"] = dru_data if isinstance(dru_data, dict) else getattr(dru_data, "__dict__", str(dru_data))
+                rule_source = "kicad_dru"
+        except Exception as e:
+            applied_rules["dru_warning"] = str(e)
+
+    if setup_modified:
+        StorageService.save_setup_raw(board_id, cfg.model_dump())
+
+    sch_summary: Dict[str, Any] = {}
+    if sch_bytes:
+        sch_text = sch_bytes.decode("utf-8", errors="replace")
+        sch_summary = {
+            "filename": sch_file.filename if sch_file else "",
+            "size_bytes": len(sch_bytes),
+            "symbol_count": sch_text.count("(symbol "),
+            "label_count": sch_text.count("(label ") + sch_text.count("(global_label "),
+        }
+
+    return {
+        "board_id": board_id,
+        "board_name": board_name.strip() or pcb_file.filename.replace(".kicad_pcb", ""),
+        "mode": mode,
+        "total_size_bytes": total_bytes,
+        "rule_source": rule_source,
+        "applied_rules": applied_rules,
+        "schematic_summary": sch_summary,
+        "status": "UPLOADED",
     }
 
 
@@ -270,7 +397,7 @@ async def get_pcb_setup(board_id: str):
     data["unsupported_constraints"] = [
         {
             "field": "edge_clearance_mm",
-            "reason": "Checked by DRC, but not enforced by Freerouting DSN exporter or Python deterministic router.",
+            "reason": "Checked by full-board DRC, but not enforced by the native router grid.",
         }
     ]
     return data
@@ -335,7 +462,7 @@ async def update_pcb_setup(board_id: str, req: BoardSetupUpdateRequest):
     data["unsupported_constraints"] = [
         {
             "field": "edge_clearance_mm",
-            "reason": "Checked by DRC, but not enforced by Freerouting DSN exporter or Python deterministic router.",
+            "reason": "Checked by full-board DRC, but not enforced by the native router grid.",
         }
     ]
     return data
@@ -363,7 +490,7 @@ async def reset_pcb_setup(board_id: str):
     data["unsupported_constraints"] = [
         {
             "field": "edge_clearance_mm",
-            "reason": "Checked by DRC, but not enforced by Freerouting DSN exporter or Python deterministic router.",
+            "reason": "Checked by full-board DRC, but not enforced by the native router grid.",
         }
     ]
     return data

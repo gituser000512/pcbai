@@ -168,6 +168,234 @@ class _UnionFind:
             self.parent[rb] = ra
 
 
+def _analyze_single_net(
+    board: PCBBoard,
+    net_id: int,
+    copper_layers: List[str],
+    net_pads: List[Tuple[str, Pad, float]],
+    net_tracks: List[TrackSegment],
+    net_vias: List[Via],
+    net_zones: List[CopperZone],
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]], int, int, int]:
+    """Compute connectivity, missing candidates, and zone stats for a single net."""
+    net_name = (
+        board.nets[net_id].name
+        if net_id in board.nets
+        else f"NET_{net_id}"
+    )
+    if net_pads and net_pads[0][1].net_name:
+        net_name = net_pads[0][1].net_name
+
+    # Build Shapely geometries for filled zone polygons on this net
+    zone_items: List[Tuple[CopperZone, ZonePolygon, Any]] = []
+    for z in net_zones:
+        for zp in z.filled_polygons:
+            geom = _zone_poly_to_shapely(zp)
+            if geom is not None:
+                zone_items.append((z, zp, geom))
+
+    n_p = len(net_pads)
+    n_t = len(net_tracks)
+    n_v = len(net_vias)
+    n_z = len(zone_items)
+    uf = _UnionFind(n_p + n_t + n_v + n_z)
+
+    pad_layers = [_expand_layers(p.layers, copper_layers) for _, p, _ in net_pads]
+    via_layers = [via_copper_layers(v.layers, copper_layers) for v in net_vias]
+
+    # 1. Pad <-> Track
+    for pi, (_, pad, rot_deg) in enumerate(net_pads):
+        for ti, tr in enumerate(net_tracks):
+            if tr.layer in pad_layers[pi] and _segment_touches_pad(tr, pad, rot_deg):
+                uf.union(pi, n_p + ti)
+
+    # 2. Track <-> Track (same layer)
+    for i in range(n_t):
+        for j in range(i + 1, n_t):
+            t1, t2 = net_tracks[i], net_tracks[j]
+            if t1.layer == t2.layer:
+                dist = _segment_to_segment_dist(
+                    t1.x1_mm, t1.y1_mm, t1.x2_mm, t1.y2_mm,
+                    t2.x1_mm, t2.y1_mm, t2.x2_mm, t2.y2_mm,
+                )
+                if dist <= (t1.width_mm + t2.width_mm) / 2.0 + GEOM_TOL_MM:
+                    uf.union(n_p + i, n_p + j)
+
+    # 3. Via <-> Track (within via layer span)
+    for vi, via in enumerate(net_vias):
+        for ti, tr in enumerate(net_tracks):
+            if tr.layer in via_layers[vi]:
+                dist = _point_to_segment_dist(
+                    via.x_mm, via.y_mm, tr.x1_mm, tr.y1_mm, tr.x2_mm, tr.y2_mm
+                )
+                if dist <= (via.size_mm / 2.0) + (tr.width_mm / 2.0) + GEOM_TOL_MM:
+                    uf.union(n_p + n_t + vi, n_p + ti)
+
+    # 4. Via <-> Pad (shared copper layer)
+    for vi, via in enumerate(net_vias):
+        for pi, (_, pad, rot_deg) in enumerate(net_pads):
+            if via_layers[vi] & pad_layers[pi]:
+                if _point_touches_pad(
+                    via.x_mm, via.y_mm, pad, (via.size_mm / 2.0) + GEOM_TOL_MM, rot_deg
+                ):
+                    uf.union(n_p + n_t + vi, pi)
+
+    # 5. Zone <-> Pad, Track, Via, and Zone <-> Zone
+    pads_through_zones = 0
+    tracks_through_zones = 0
+    zone_components = 0
+    if n_z > 0:
+        pad_geoms = [_pad_to_shapely(pad, rot_deg) for _, pad, rot_deg in net_pads]
+        track_geoms = [
+            LineString([(tr.x1_mm, tr.y1_mm), (tr.x2_mm, tr.y2_mm)]).buffer(
+                tr.width_mm / 2.0 + GEOM_TOL_MM
+            )
+            for tr in net_tracks
+        ]
+        via_geoms = [
+            ShapelyPoint(via.x_mm, via.y_mm).buffer(via.size_mm / 2.0 + GEOM_TOL_MM)
+            for via in net_vias
+        ]
+
+        pad_touched_zone: Set[int] = set()
+        track_touched_zone: Set[int] = set()
+
+        for zi, (z, zp, z_geom) in enumerate(zone_items):
+            z_node = n_p + n_t + n_v + zi
+
+            # Pad <-> Zone
+            if z.pad_connection != "none":
+                for pi, (_, pad, _) in enumerate(net_pads):
+                    if z.pad_connection == "thru_hole_only" and pad.pad_type != "thru_hole":
+                        continue
+                    if zp.layer in pad_layers[pi] and pad_geoms[pi].intersects(z_geom):
+                        uf.union(pi, z_node)
+                        pad_touched_zone.add(pi)
+
+            # Track <-> Zone
+            for ti, tr in enumerate(net_tracks):
+                if tr.layer == zp.layer and track_geoms[ti].intersects(z_geom):
+                    uf.union(n_p + ti, z_node)
+                    track_touched_zone.add(ti)
+
+            # Via <-> Zone
+            for vi, via in enumerate(net_vias):
+                if zp.layer in via_layers[vi] and via_geoms[vi].intersects(z_geom):
+                    uf.union(n_p + n_t + vi, z_node)
+
+        # Zone <-> Zone (same layer overlapping)
+        for zi in range(n_z):
+            for zj in range(zi + 1, n_z):
+                if zone_items[zi][1].layer == zone_items[zj][1].layer:
+                    if zone_items[zi][2].intersects(zone_items[zj][2]):
+                        uf.union(n_p + n_t + n_v + zi, n_p + n_t + n_v + zj)
+
+        pads_through_zones = len(pad_touched_zone)
+        tracks_through_zones = len(track_touched_zone)
+        zone_roots = {uf.find(n_p + n_t + n_v + zi) for zi in range(n_z)}
+        zone_components = len(zone_roots)
+
+    # Group pads by connected component
+    comp_map: Dict[int, List[Tuple[str, Pad]]] = {}
+    for pi, (ref, pad, _) in enumerate(net_pads):
+        root = uf.find(pi)
+        comp_map.setdefault(root, []).append((ref, pad))
+
+    components = list(comp_map.values())
+    comp_count = len(components)
+    is_complete = True if n_p <= 1 else (comp_count == 1)
+
+    net_missing: List[Dict[str, Any]] = []
+    if not is_complete:
+        connected_idx = {0}
+        remaining_idx = set(range(1, comp_count))
+        while remaining_idx:
+            best_pair: Optional[Tuple[int, int, str, Pad, str, Pad, float]] = None
+            for ci in connected_idx:
+                for cj in remaining_idx:
+                    for r1, p1 in components[ci]:
+                        for r2, p2 in components[cj]:
+                            d = math.hypot(p1.x_mm - p2.x_mm, p1.y_mm - p2.y_mm)
+                            if best_pair is None or d < best_pair[6]:
+                                best_pair = (ci, cj, r1, p1, r2, p2, d)
+            if best_pair is None:
+                break
+            _, cj, r1, p1, r2, p2, d = best_pair
+            connected_idx.add(cj)
+            remaining_idx.remove(cj)
+            net_missing.append(
+                {
+                    "net_id": net_id,
+                    "net_name": net_name,
+                    "from_ref": r1,
+                    "from_pad": p1.pad_id,
+                    "to_ref": r2,
+                    "to_pad": p2.pad_id,
+                    "from_pos": {"x": p1.x_mm, "y": p1.y_mm},
+                    "to_pos": {"x": p2.x_mm, "y": p2.y_mm},
+                    "distance_mm": round(d, 3),
+                }
+            )
+
+    net_result = {
+        "net_id": net_id,
+        "net_name": net_name,
+        "pad_count": n_p,
+        "track_count": n_t,
+        "via_count": n_v,
+        "connected_components": comp_count,
+        "is_complete": is_complete,
+    }
+    return net_result, net_missing, pads_through_zones, tracks_through_zones, zone_components
+
+
+def refresh_net_connectivity(
+    board: PCBBoard, prev_conn: Dict[str, Any], net_id: int
+) -> Dict[str, Any]:
+    """Incrementally recompute connectivity only for `net_id` and update `prev_conn`."""
+    copper_layers = board.copper_layers or ["F.Cu", "B.Cu"]
+
+    net_pads: List[Tuple[str, Pad, float]] = []
+    for fp in board.footprints:
+        for pad in fp.pads:
+            if pad.net_code == net_id:
+                net_pads.append((fp.reference, pad, fp.rotation_deg))
+
+    net_tracks = [tr for tr in board.tracks if tr.net_code == net_id]
+    net_vias = [via for via in board.vias if via.net_code == net_id]
+    net_zones = [
+        z for z in getattr(board, "zones", [])
+        if not z.is_keepout and z.net_code == net_id
+    ]
+
+    net_result, net_missing, _, _, _ = _analyze_single_net(
+        board, net_id, copper_layers, net_pads, net_tracks, net_vias, net_zones
+    )
+
+    nets = prev_conn.get("nets", [])
+    replaced = False
+    for idx, entry in enumerate(nets):
+        if entry.get("net_id") == net_id:
+            nets[idx] = net_result
+            replaced = True
+            break
+    if not replaced:
+        nets.append(net_result)
+        nets.sort(key=lambda e: e["net_id"])
+
+    prev_cands = prev_conn.get("missing_connection_candidates", [])
+    updated_cands = [c for c in prev_cands if c.get("net_id") != net_id]
+    if net_missing:
+        updated_cands.extend(net_missing)
+        updated_cands.sort(key=lambda c: c["net_id"])
+    prev_conn["missing_connection_candidates"] = updated_cands
+
+    prev_conn["fully_connected_nets"] = sum(1 for n in nets if n.get("is_complete"))
+    prev_conn["incomplete_nets"] = sum(1 for n in nets if not n.get("is_complete"))
+    prev_conn["total_nets"] = len(nets)
+    return prev_conn
+
+
 def analyze_board_connectivity(board: PCBBoard) -> Dict[str, Any]:
     """Perform deterministic copper connectivity analysis on a parsed KiCad PCBBoard."""
     copper_layers = board.copper_layers or ["F.Cu", "B.Cu"]
@@ -231,180 +459,24 @@ def analyze_board_connectivity(board: PCBBoard) -> Dict[str, Any]:
     connected_zone_components = 0
 
     for net_id in all_net_ids:
-        net_pads = pads_by_net.get(net_id, [])
-        net_tracks = tracks_by_net.get(net_id, [])
-        net_vias = vias_by_net.get(net_id, [])
-        net_zones = zones_by_net.get(net_id, [])
-        net_name = (
-            board.nets[net_id].name
-            if net_id in board.nets
-            else f"NET_{net_id}"
+        net_result, net_missing, pz, tz, zc = _analyze_single_net(
+            board,
+            net_id,
+            copper_layers,
+            pads_by_net.get(net_id, []),
+            tracks_by_net.get(net_id, []),
+            vias_by_net.get(net_id, []),
+            zones_by_net.get(net_id, []),
         )
-        if net_pads and net_pads[0][1].net_name:
-            net_name = net_pads[0][1].net_name
-
-        # Build Shapely geometries for filled zone polygons on this net
-        zone_items: List[Tuple[CopperZone, ZonePolygon, Any]] = []
-        for z in net_zones:
-            for zp in z.filled_polygons:
-                geom = _zone_poly_to_shapely(zp)
-                if geom is not None:
-                    zone_items.append((z, zp, geom))
-
-        n_p = len(net_pads)
-        n_t = len(net_tracks)
-        n_v = len(net_vias)
-        n_z = len(zone_items)
-        uf = _UnionFind(n_p + n_t + n_v + n_z)
-
-        pad_layers = [_expand_layers(p.layers, copper_layers) for _, p, _ in net_pads]
-        via_layers = [via_copper_layers(v.layers, copper_layers) for v in net_vias]
-
-        # 1. Pad <-> Track
-        for pi, (_, pad, rot_deg) in enumerate(net_pads):
-            for ti, tr in enumerate(net_tracks):
-                if tr.layer in pad_layers[pi] and _segment_touches_pad(tr, pad, rot_deg):
-                    uf.union(pi, n_p + ti)
-
-        # 2. Track <-> Track (same layer)
-        for i in range(n_t):
-            for j in range(i + 1, n_t):
-                t1, t2 = net_tracks[i], net_tracks[j]
-                if t1.layer == t2.layer:
-                    dist = _segment_to_segment_dist(
-                        t1.x1_mm, t1.y1_mm, t1.x2_mm, t1.y2_mm,
-                        t2.x1_mm, t2.y1_mm, t2.x2_mm, t2.y2_mm,
-                    )
-                    if dist <= (t1.width_mm + t2.width_mm) / 2.0 + GEOM_TOL_MM:
-                        uf.union(n_p + i, n_p + j)
-
-        # 3. Via <-> Track (within via layer span)
-        for vi, via in enumerate(net_vias):
-            for ti, tr in enumerate(net_tracks):
-                if tr.layer in via_layers[vi]:
-                    dist = _point_to_segment_dist(
-                        via.x_mm, via.y_mm, tr.x1_mm, tr.y1_mm, tr.x2_mm, tr.y2_mm
-                    )
-                    if dist <= (via.size_mm / 2.0) + (tr.width_mm / 2.0) + GEOM_TOL_MM:
-                        uf.union(n_p + n_t + vi, n_p + ti)
-
-        # 4. Via <-> Pad (shared copper layer)
-        for vi, via in enumerate(net_vias):
-            for pi, (_, pad, rot_deg) in enumerate(net_pads):
-                if via_layers[vi] & pad_layers[pi]:
-                    if _point_touches_pad(
-                        via.x_mm, via.y_mm, pad, (via.size_mm / 2.0) + GEOM_TOL_MM, rot_deg
-                    ):
-                        uf.union(n_p + n_t + vi, pi)
-
-        # 5. Zone <-> Pad, Track, Via, and Zone <-> Zone
-        if n_z > 0:
-            pad_geoms = [_pad_to_shapely(pad, rot_deg) for _, pad, rot_deg in net_pads]
-            track_geoms = [
-                LineString([(tr.x1_mm, tr.y1_mm), (tr.x2_mm, tr.y2_mm)]).buffer(
-                    tr.width_mm / 2.0 + GEOM_TOL_MM
-                )
-                for tr in net_tracks
-            ]
-            via_geoms = [
-                ShapelyPoint(via.x_mm, via.y_mm).buffer(via.size_mm / 2.0 + GEOM_TOL_MM)
-                for via in net_vias
-            ]
-
-            pad_touched_zone: Set[int] = set()
-            track_touched_zone: Set[int] = set()
-
-            for zi, (z, zp, z_geom) in enumerate(zone_items):
-                z_node = n_p + n_t + n_v + zi
-
-                # Pad <-> Zone
-                if z.pad_connection != "none":
-                    for pi, (_, pad, _) in enumerate(net_pads):
-                        if z.pad_connection == "thru_hole_only" and pad.pad_type != "thru_hole":
-                            continue
-                        if zp.layer in pad_layers[pi] and pad_geoms[pi].intersects(z_geom):
-                            uf.union(pi, z_node)
-                            pad_touched_zone.add(pi)
-
-                # Track <-> Zone
-                for ti, tr in enumerate(net_tracks):
-                    if tr.layer == zp.layer and track_geoms[ti].intersects(z_geom):
-                        uf.union(n_p + ti, z_node)
-                        track_touched_zone.add(ti)
-
-                # Via <-> Zone
-                for vi, via in enumerate(net_vias):
-                    if zp.layer in via_layers[vi] and via_geoms[vi].intersects(z_geom):
-                        uf.union(n_p + n_t + vi, z_node)
-
-            # Zone <-> Zone (same layer overlapping)
-            for zi in range(n_z):
-                for zj in range(zi + 1, n_z):
-                    if zone_items[zi][1].layer == zone_items[zj][1].layer:
-                        if zone_items[zi][2].intersects(zone_items[zj][2]):
-                            uf.union(n_p + n_t + n_v + zi, n_p + n_t + n_v + zj)
-
-            pads_connected_through_zones += len(pad_touched_zone)
-            tracks_connected_through_zones += len(track_touched_zone)
-            zone_roots = {uf.find(n_p + n_t + n_v + zi) for zi in range(n_z)}
-            connected_zone_components += len(zone_roots)
-
-        # Group pads by connected component
-        comp_map: Dict[int, List[Tuple[str, Pad]]] = {}
-        for pi, (ref, pad, _) in enumerate(net_pads):
-            root = uf.find(pi)
-            comp_map.setdefault(root, []).append((ref, pad))
-
-        components = list(comp_map.values())
-        comp_count = len(components)
-
-        is_complete = True if n_p <= 1 else (comp_count == 1)
-
-        if is_complete:
+        pads_connected_through_zones += pz
+        tracks_connected_through_zones += tz
+        connected_zone_components += zc
+        if net_result["is_complete"]:
             fully_connected_nets += 1
         else:
             incomplete_nets += 1
-            connected_idx = {0}
-            remaining_idx = set(range(1, comp_count))
-            while remaining_idx:
-                best_pair: Optional[Tuple[int, int, str, Pad, str, Pad, float]] = None
-                for ci in connected_idx:
-                    for cj in remaining_idx:
-                        for r1, p1 in components[ci]:
-                            for r2, p2 in components[cj]:
-                                d = math.hypot(p1.x_mm - p2.x_mm, p1.y_mm - p2.y_mm)
-                                if best_pair is None or d < best_pair[6]:
-                                    best_pair = (ci, cj, r1, p1, r2, p2, d)
-                if best_pair is None:
-                    break
-                _, cj, r1, p1, r2, p2, d = best_pair
-                connected_idx.add(cj)
-                remaining_idx.remove(cj)
-                missing_candidates.append(
-                    {
-                        "net_id": net_id,
-                        "net_name": net_name,
-                        "from_ref": r1,
-                        "from_pad": p1.pad_id,
-                        "to_ref": r2,
-                        "to_pad": p2.pad_id,
-                        "from_pos": {"x": p1.x_mm, "y": p1.y_mm},
-                        "to_pos": {"x": p2.x_mm, "y": p2.y_mm},
-                        "distance_mm": round(d, 3),
-                    }
-                )
-
-        net_results.append(
-            {
-                "net_id": net_id,
-                "net_name": net_name,
-                "pad_count": n_p,
-                "track_count": n_t,
-                "via_count": n_v,
-                "connected_components": comp_count,
-                "is_complete": is_complete,
-            }
-        )
+            missing_candidates.extend(net_missing)
+        net_results.append(net_result)
 
     warnings: List[str] = []
     unsupported_geometry: List[str] = []

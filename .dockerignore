@@ -1,0 +1,46 @@
+# Git and VCS
+.git
+.gitignore
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Python caches and virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+backend/venv/
+
+# Frontend dependencies and build artifacts (rebuilt in Docker stage 1)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Reference repositories, caches, and previous user uploads/jobs
+reference_repos/
+references/
+backend/bin/
+data/uploads/
+data/jobs/
+data/validation_dataset/
+backend/data/uploads/
+backend/data/jobs/
+backend/data/projects/
+backend/data/solutions/
+uploads/
+outputs/
+artifacts/
+logs/
+*.log
+*.tmp
+*.kicad_prl
+*.kicad_sch-bak
+*.kicad_pcb-bak
+*.lck

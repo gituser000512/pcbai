@@ -84,6 +84,7 @@ export default function App() {
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [analysisElapsedSeconds, setAnalysisElapsedSeconds] = useState<number>(0);
   const [isOpeningBoard, setIsOpeningBoard] = useState<boolean>(false);
+  const [isUploadingPcb, setIsUploadingPcb] = useState<boolean>(false);
   const [openingError, setOpeningError] = useState<string | null>(null);
 
   // Cooper AI chat state
@@ -138,6 +139,7 @@ export default function App() {
   };
 
   const selectBoard = async (boardId: string, goToStep: WorkflowStepId = 2) => {
+    console.log("[PCB-OPEN-TRACE] 5. selectBoard started", { boardId, goToStep });
     setSelectedBoardId(boardId);
     setJobStatus(null);
     setJobLogs([]);
@@ -147,10 +149,19 @@ export default function App() {
     try {
       setAnalysis(null);
       setAnalysisError(null);
+      console.log("[PCB-OPEN-TRACE] 6. Geometry requested", { boardId });
       const geo = await api.fetchBoardGeometry(boardId);
+      console.log("[PCB-OPEN-TRACE] 7. Geometry received", {
+        boardId,
+        footprints: geo?.footprints?.length ?? 0,
+        tracks: geo?.tracks?.length ?? 0,
+        vias: geo?.vias?.length ?? 0,
+        layers: geo?.layers?.length ?? 0,
+      });
       setGeometry(geo);
       setCurrentStep(goToStep);
       setIsOpeningBoard(false);
+      console.log("[PCB-OPEN-TRACE] 8. State updated (geometry set, isOpeningBoard=false)");
 
       // Engineering work is intentionally backgrounded. The editor is usable as
       // soon as lightweight geometry is available.
@@ -176,6 +187,7 @@ export default function App() {
         }
       })();
     } catch (e: any) {
+      console.error("[PCB-OPEN-TRACE] ERROR in selectBoard", e);
       setIsOpeningBoard(false);
       setOpeningError(e?.message || "Failed to load PCB geometry");
       setStatusMessage({ text: `Failed to load board: ${e.message}`, type: "error" });
@@ -183,40 +195,66 @@ export default function App() {
   };
 
   const processFiles = async (files: FileList | null) => {
+    console.log("[PCB-OPEN-TRACE] 1. File selected", files ? Array.from(files).map((f) => `${f.name} (${f.size}B)`) : null);
     if (!files || files.length === 0) return;
-    const fileArray = Array.from(files);
-    const pcbFile = fileArray.find((f) => f.name.endsWith(".kicad_pcb"));
-    const hasPro = fileArray.some((f) => f.name.endsWith(".kicad_pro"));
-    const hasDru = fileArray.some((f) => f.name.endsWith(".kicad_dru"));
+    if (isUploadingPcb || isOpeningBoard) return;
 
-    if (!pcbFile) {
+    if (files.length > 1) {
       setStatusMessage({
-        text: "A .kicad_pcb file is required. Please select a valid KiCad PCB layout file.",
+        text: "Please upload one .kicad_pcb file at a time.",
         type: "error",
       });
+      if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
 
+    const pcbFile = files[0];
+    if (!pcbFile.name.toLowerCase().endsWith(".kicad_pcb")) {
+      setStatusMessage({
+        text: "Please upload one .kicad_pcb file at a time.",
+        type: "error",
+      });
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    if (pcbFile.size > 100 * 1024 * 1024) {
+      setStatusMessage({
+        text: "File size exceeds the 100 MB limit.",
+        type: "error",
+      });
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    setIsUploadingPcb(true);
     try {
       setStatusMessage({ text: `Uploading ${pcbFile.name}...`, type: "info" });
+      console.log("[PCB-OPEN-TRACE] 2. Upload started", { pcb: pcbFile.name });
       const res = await api.uploadBoard(pcbFile);
+      console.log("[PCB-OPEN-TRACE] 3. Upload response (board)", res);
+      const boardId = res.board.id;
+      const uploadedBoard = res.board;
+      console.log("[PCB-OPEN-TRACE] 4. Board ID received", { boardId, hasUploadedBoard: Boolean(uploadedBoard) });
       setUploadedInfo({
         filename: pcbFile.name,
         sizeBytes: pcbFile.size,
-        hasPro,
-        hasDru,
+        hasPro: false,
+        hasDru: false,
       });
       if (pendingDocs.length > 0) {
         setDocUploadProgress(`Uploading ${pendingDocs.length} attached document(s)...`);
         for (const doc of pendingDocs) {
-          await api.uploadDocument(res.board.id, doc);
+          await api.uploadDocument(boardId, doc);
         }
         setPendingDocs([]);
         setDocUploadProgress(null);
       }
       await loadInitialData();
-      setBoards((prev) => (prev.some((b) => b.id === res.board.id) ? prev : [res.board, ...prev]));
-      setSelectedBoardId(res.board.id);
+      if (uploadedBoard) {
+        setBoards((prev) => (prev.some((b) => b.id === boardId) ? prev : [uploadedBoard!, ...prev]));
+      }
+      setSelectedBoardId(boardId);
       setAnalysis(null);
       setGeometry(null);
       setSolutionGeometry(null);
@@ -227,10 +265,13 @@ export default function App() {
       setCompletedSteps([]);
       setCurrentStep(1);
       setStatusMessage({ text: `Opening ${pcbFile.name}...`, type: "info" });
-      await selectBoard(res.board.id, 2);
+      await selectBoard(boardId, 2);
       setStatusMessage({ text: `Opened ${pcbFile.name}`, type: "success" });
     } catch (err: any) {
       setStatusMessage({ text: err.message, type: "error" });
+    } finally {
+      setIsUploadingPcb(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
@@ -249,6 +290,9 @@ export default function App() {
       setStatusMessage({ text: `Loaded ${res.board.filename}`, type: "success" });
     } catch (err: any) {
       setStatusMessage({ text: err.message, type: "error" });
+    } finally {
+      setIsUploadingPcb(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
@@ -310,11 +354,24 @@ export default function App() {
         max_passes: maxPasses,
         threads,
       });
-      const jId = res.job.id;
+      const jId = res.job?.id;
       setJobStatus(res.job);
-      setJobLogs(res.job.logs || []);
+      setJobLogs(res.job?.logs || []);
 
       if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+
+      if (res.job?.status === "COMPLETED" || res.job?.status === "FAILED" || !jId) {
+        setIsRouting(false);
+        if (res.job?.status !== "FAILED") {
+          markStepDone(4);
+          const sols = await api.fetchSolutions(selectedBoardId);
+          setSolutions(sols);
+          setStatusMessage({ text: "Routing completed!", type: "success" });
+        } else {
+          setStatusMessage({ text: "Routing job failed.", type: "error" });
+        }
+        return;
+      }
 
       pollIntervalRef.current = setInterval(async () => {
         try {
@@ -443,6 +500,19 @@ export default function App() {
   };
 
   const activeBoard = boards.find((b) => b.id === selectedBoardId) || null;
+  useEffect(() => {
+    if (activeView === "workspace") {
+      console.log("[PCB-OPEN-TRACE] 9. Workspace render state", {
+        activeView,
+        selectedBoardId,
+        hasActiveBoard: Boolean(activeBoard),
+        hasGeometry: Boolean(geometry),
+        isOpeningBoard,
+        openingError,
+        boardsCount: boards.length,
+      });
+    }
+  }, [activeView, selectedBoardId, activeBoard, geometry, isOpeningBoard, openingError, boards.length]);
   const latestSolution = solutions[0] || null;
   const validationPassed =
     latestSolution !== null &&
@@ -597,20 +667,17 @@ export default function App() {
                     <Upload className="w-4 h-4 text-[var(--accent-primary)]" />
                   </div>
                   <h2 className="text-[17px] font-semibold text-[var(--text-primary)]">
-                    Upload KiCad PCB Project
+                    Upload a KiCad PCB file (.kicad_pcb)
                   </h2>
                   <p className="text-[13px] text-[var(--text-secondary)] mt-1 mb-5">
-                    Supports <code className="font-mono-tech text-[var(--text-primary)]">.kicad_pcb</code> (required) plus optional{" "}
-                    <code className="font-mono-tech text-[var(--text-primary)]">.kicad_pro</code> /{" "}
-                    <code className="font-mono-tech text-[var(--text-primary)]">.kicad_dru</code>.
+                    Select or drop a single <code className="font-mono-tech text-[var(--text-primary)]">.kicad_pcb</code> file.
                   </p>
                 </div>
 
                 <input
                   ref={fileInputRef}
                   type="file"
-                  multiple
-                  accept=".kicad_pcb,.kicad_pro,.kicad_dru"
+                  accept=".kicad_pcb"
                   onChange={(e) => processFiles(e.target.files)}
                   className="hidden"
                 />
@@ -618,11 +685,12 @@ export default function App() {
                 <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
+                    disabled={isUploadingPcb || isOpeningBoard}
                     onClick={() => fileInputRef.current?.click()}
-                    className="px-4 py-2.5 rounded-[10px] bg-[var(--accent-primary)] hover:bg-[#2ec48d] text-[var(--bg-app)] font-semibold text-[13px] inline-flex items-center gap-2 transition-colors cursor-pointer"
+                    className="px-4 py-2.5 rounded-[10px] bg-[var(--accent-primary)] hover:bg-[#2ec48d] disabled:opacity-50 disabled:cursor-not-allowed text-[var(--bg-app)] font-semibold text-[13px] inline-flex items-center gap-2 transition-colors cursor-pointer"
                   >
                     <Upload className="w-4 h-4" />
-                    Upload PCB
+                    {isUploadingPcb ? "Uploading..." : "Upload PCB"}
                   </button>
                   <button
                     type="button"
@@ -1091,7 +1159,7 @@ export default function App() {
                       Configure Routing Constraints
                     </h2>
                     <p className="text-[12px] text-[#A6A69A] mt-1">
-                      Adjust the parameters supported by the Freerouting engine, or proceed with
+                      Adjust the parameters supported by the native routing engine, or proceed with
                       recommended defaults.
                     </p>
                   </div>

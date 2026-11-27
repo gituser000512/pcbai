@@ -20,6 +20,7 @@ interface PCBViewerProps {
   hideHeader?: boolean;
   highlightedNet?: string | null;
   onSelectNet?: (netName: string | null) => void;
+  onToggleLayer?: (layer: string) => void;
 }
 
 const LAYER_COLORS_DARK: Record<string, string> = {
@@ -49,6 +50,7 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
   hideHeader: _hideHeader = false,
   highlightedNet = null,
   onSelectNet,
+  onToggleLayer,
 }) => {
   const { theme: globalTheme } = useTheme();
   const activeTheme = themeProp ?? globalTheme;
@@ -646,8 +648,18 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
         {/* Layer Toggles */}
         <div className="flex items-center gap-1 flex-wrap">
           {[
-            { label: "F.Cu", active: showFCu, toggle: () => setShowFCu(!showFCu), dot: "#D97742" },
-            { label: "B.Cu", active: showBCu, toggle: () => setShowBCu(!showBCu), dot: "#4E8A7E" },
+            {
+              label: "F.Cu",
+              active: visibility ? (visibility.layers["F.Cu"] ?? true) : showFCu,
+              toggle: () => (visibility && onToggleLayer ? onToggleLayer("F.Cu") : setShowFCu(!showFCu)),
+              dot: "#D97742",
+            },
+            {
+              label: "B.Cu",
+              active: visibility ? (visibility.layers["B.Cu"] ?? true) : showBCu,
+              toggle: () => (visibility && onToggleLayer ? onToggleLayer("B.Cu") : setShowBCu(!showBCu)),
+              dot: "#4E8A7E",
+            },
             { label: "Pads", active: showPads, toggle: () => setShowPads(!showPads), dot: "#D4AF37" },
             { label: "Ratsnest", active: showRatsnest, toggle: () => setShowRatsnest(!showRatsnest), dot: "#C7E66B" },
             { label: "Labels", active: showLabels, toggle: () => setShowLabels(!showLabels), dot: "#F1EFE7" },

@@ -6,10 +6,10 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 try:
-    from app.pcb.connectivity import _expand_layers, analyze_board_connectivity
+    from app.pcb.connectivity import _expand_layers, analyze_board_connectivity, refresh_net_connectivity
     from app.pcb.parser import PCBBoard, Pad, TrackSegment, Via
 except ImportError:
-    from backend.app.pcb.connectivity import _expand_layers, analyze_board_connectivity
+    from backend.app.pcb.connectivity import _expand_layers, analyze_board_connectivity, refresh_net_connectivity
     from backend.app.pcb.parser import PCBBoard, Pad, TrackSegment, Via
 
 from .geometry import path_to_tracks_and_vias
@@ -90,7 +90,7 @@ def route_board(
     seen_nets_in_log: set[int] = set()
     committed_nets: set[int] = set()
 
-    current_conn = conn_before
+    current_conn = copy.deepcopy(conn_before)
     failed_pairs: set[Tuple[int, str, str, str, str]] = set()
     protected_nets: set[str] = set(cfg.protected_net_names or [])
     history_cost: Dict[Tuple[int, int, int], float] = {}
@@ -407,7 +407,7 @@ def route_board(
                             via.size_mm / 2.0 + inflate,
                             net_id,
                         )
-            current_conn = analyze_board_connectivity(work_board)
+            current_conn = refresh_net_connectivity(work_board, current_conn, net_id)
             cur_score = (
                 int(current_conn.get("fully_connected_nets", 0)),
                 -int(current_conn.get("incomplete_nets", 0)),

@@ -34,7 +34,7 @@ except ImportError:
 
 app = FastAPI(
     title="PCB AI API",
-    description="PCB AI — The Intelligence Behind PCB Engineering. Parsing, analysis, Freerouting autorouting, DRC validation, and NEXUS AI agent.",
+    description="PCB AI — The Intelligence Behind PCB Engineering. Parsing, analysis, native copper autorouting, DRC validation, and NEXUS AI agent.",
     version="1.0.0",
 )
 

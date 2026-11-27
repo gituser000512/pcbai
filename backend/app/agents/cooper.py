@@ -31,12 +31,14 @@ try:
     from app.evaluation.comparator import BoardComparator
     from app.jobs.manager import JobManager
     from app.pcb.drc import DRCEngine
+    from app.pcb.kicad_sch_parser import correlate_schematic_to_pcb, parse_kicad_sch
     from app.pcb.parser import PCBBoard, PCBParser
     from app.services.storage import StorageService
 except ImportError:
     from backend.app.evaluation.comparator import BoardComparator
     from backend.app.jobs.manager import JobManager
     from backend.app.pcb.drc import DRCEngine
+    from backend.app.pcb.kicad_sch_parser import correlate_schematic_to_pcb, parse_kicad_sch
     from backend.app.pcb.parser import PCBBoard, PCBParser
     from backend.app.services.storage import StorageService
 
@@ -68,6 +70,26 @@ class CooperTools:
             "unrouted_net_count": drc.unconnected_count,
             "completion_percentage": drc.completion_percentage,
             "drc_violations": drc.total_violations,
+        }
+
+    @staticmethod
+    def inspect_schematic(board_id: str) -> Dict[str, Any]:
+        board_path = StorageService.get_board_path(board_id)
+        if not board_path or not board_path.is_file():
+            return {"error": f"Board {board_id} not found"}
+
+        sch_path = board_path.with_suffix(".kicad_sch")
+        if not sch_path.is_file():
+            return {"available": False, "board_id": board_id, "message": "No .kicad_sch file found"}
+
+        sch_data = parse_kicad_sch(sch_path.read_text(encoding="utf-8", errors="ignore"))
+        board = PCBParser.from_file(board_path)
+        correlation = correlate_schematic_to_pcb(sch_data, board)
+        return {
+            "available": True,
+            "board_id": board_id,
+            "schematic": sch_data,
+            "correlation": correlation,
         }
 
     @staticmethod
@@ -205,9 +227,10 @@ class CooperAgent:
         {"name": "inspect_components", "description": "Inspect component footprints, positions, and connected nets", "parameters": ["board_id", "reference?"]},
         {"name": "inspect_constraints", "description": "Inspect clearance rules, trace widths, and via sizes", "parameters": ["board_id"]},
         {"name": "run_drc", "description": "Run design rule check (DRC) and identify unrouted airwires/shorts", "parameters": ["board_id"]},
-        {"name": "start_routing", "description": "Launch Freerouting engine job with pass limits and strategy", "parameters": ["board_id", "max_passes?", "strategy?"]},
+        {"name": "start_routing", "description": "Launch Native Routing Engine job with pass limits and strategy", "parameters": ["board_id", "max_passes?", "strategy?"]},
         {"name": "evaluate_solution", "description": "Evaluate metrics of a generated routing solution", "parameters": ["solution_id"]},
         {"name": "compare_solutions", "description": "Compare original PCB against routed PCB with granular deltas", "parameters": ["board_id", "solution_id"]},
+        {"name": "inspect_schematic", "description": "Inspect companion .kicad_sch schematic and correlate components/nets with the PCB", "parameters": ["board_id"]},
     ]
 
     @classmethod
@@ -233,7 +256,7 @@ class CooperAgent:
         plan_desc = (
             f"Strategy: Specctra DSN export with {constraints.get('clearance_mm')} mm clearance, "
             f"{constraints.get('trace_width_mm')} mm trace width. "
-            f"Execute Freerouting auto-router with {passes} passes using multi-threaded {strategy} mode."
+            f"Execute Native Routing Engine auto-router with {passes} passes using multi-threaded {strategy} mode."
         )
         history.append({
             "stage": "PLAN",
@@ -260,7 +283,7 @@ class CooperAgent:
 
         history.append({
             "stage": "EXECUTE",
-            "title": "Freerouting Engine Execution",
+            "title": "Native Routing Engine Execution",
             "status": "completed" if (final_job and final_job.status == "COMPLETED") else "failed",
             "findings": f"Job {job_id} {final_job.status if final_job else 'TIMEOUT'} after {waited}s.",
             "data": asdict(final_job) if final_job else route_res,
@@ -374,7 +397,7 @@ class CooperAgent:
             tool_result = CooperTools.start_routing(board_id, max_passes=10, strategy="Greedy")
             response_text = (
                 f"Dispatched autorouting job **{tool_result.get('job_id')}**.\n"
-                f"Exporting Specctra DSN format, launching Freerouting v2.5.0 engine, and streaming logs in the Routing Workspace."
+                f"Exporting Specctra DSN format, launching Native Routing Engine, and streaming logs in the Routing Workspace."
             )
         elif any(w in msg_lower for w in ["pipeline", "autonomous", "full workflow", "analyze and route"]):
             pipeline_res = cls.execute_pipeline(board_id, max_passes=10)
@@ -390,7 +413,7 @@ class CooperAgent:
             response_text = (
                 "I am **Cooper**, your PCB AI Engineering Assistant.\n\n"
                 "I can analyze your board, inspect net connectivity, verify clearance constraints, run DRC checks, "
-                "and execute multi-layer autorouting via Freerouting.\n\n"
+                "and execute multi-layer autorouting via Native Routing Engine.\n\n"
                 "Try asking:\n"
                 "- *'Summarize this board'* (inspects layers, dimensions, pad count)\n"
                 "- *'Run DRC checks'* (detects unconnected airwires and clearances)\n"

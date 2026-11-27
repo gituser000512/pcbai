@@ -1,0 +1,36 @@
+services:
+  pcbai:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: pcbai-server
+    restart: unless-stopped
+    ports:
+      # Bind to PCBAI_BIND_IP (defaults to 0.0.0.0 for portability; set PCBAI_BIND_IP=<LAN_IP> in production)
+      - "${PCBAI_BIND_IP:-0.0.0.0}:8010:8010"
+    env_file:
+      - .env.example
+    environment:
+      - PCBAI_PORT=8010
+      - PCBAI_HOST=0.0.0.0
+    volumes:
+      - pcbai_backend_uploads:/app/backend/data/uploads
+      - pcbai_backend_jobs:/app/backend/data/jobs
+      - pcbai_backend_projects:/app/backend/data/projects
+      - pcbai_backend_solutions:/app/backend/data/solutions
+      - pcbai_data_uploads:/app/data/uploads
+      - pcbai_data_jobs:/app/data/jobs
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8010/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  pcbai_backend_uploads:
+  pcbai_backend_jobs:
+  pcbai_backend_projects:
+  pcbai_backend_solutions:
+  pcbai_data_uploads:
+  pcbai_data_jobs:
