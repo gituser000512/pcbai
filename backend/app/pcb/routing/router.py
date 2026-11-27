@@ -226,7 +226,7 @@ def route_board(
             net_code=net_id,
             via_cost=cfg.via_cost,
             turn_cost=cfg.turn_cost,
-            max_expansions=min(80000, remaining_budget),
+            max_expansions=min(25000, remaining_budget),
             stats=path_stats,
             deadline=deadline,
             history_cost=history_cost,
@@ -436,6 +436,20 @@ def route_board(
                 vias_added=len(new_vias),
             )
         )
+
+    # Restore best valid board state if a rip-up left the board worse
+    if not cfg.dry_run and best_gen_tracks is not None:
+        final_conn = analyze_board_connectivity(work_board)
+        final_score = (
+            int(final_conn.get("fully_connected_nets", 0)),
+            -int(final_conn.get("incomplete_nets", 0)),
+            -len(generated_vias),
+        )
+        if best_score > final_score:
+            work_board.tracks = best_tracks
+            work_board.vias = best_vias
+            generated_tracks = best_gen_tracks
+            generated_vias = best_gen_vias
 
     # Post-route geometry cleanup with safety validation & rollback
     if not cfg.dry_run and (generated_tracks or generated_vias):
