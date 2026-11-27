@@ -19,13 +19,11 @@ try:
     from app.evaluation.comparator import BoardComparator
     from app.pcb.drc import DRCEngine
     from app.pcb.parser import PCBBoard, PCBParser
-    from app.routing.engine import RoutingEngine
     from app.services.storage import StorageService
 except ImportError:
     from backend.app.evaluation.comparator import BoardComparator
     from backend.app.pcb.drc import DRCEngine
     from backend.app.pcb.parser import PCBBoard, PCBParser
-    from backend.app.routing.engine import RoutingEngine
     from backend.app.services.storage import StorageService
 
 

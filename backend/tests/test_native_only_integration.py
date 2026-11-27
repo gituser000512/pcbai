@@ -1,11 +1,11 @@
 """Phase 3B integration tests: native-only mode, routing profiles, and FreeRouting isolation."""
 from __future__ import annotations
 
+import importlib.util
 from fastapi.testclient import TestClient
 
 from backend.app.main import app
 from backend.app.pcb.routing.models import RouteConfig
-from backend.app.routing.engine import RoutingEngine
 
 client = TestClient(app)
 
@@ -30,12 +30,9 @@ def test_routing_profiles():
     assert q.max_work_budget < b.max_work_budget < qual.max_work_budget
 
 
-def test_native_only_api_never_invokes_freerouting(monkeypatch):
-    def _forbid(*args, **kwargs):
-        raise AssertionError("FreeRouting must NOT be invoked in native-only mode")
-
-    monkeypatch.setattr(RoutingEngine, "run_routing", _forbid)
-    monkeypatch.setenv("PCB_NATIVE_ONLY", "1")
+def test_native_only_api_never_invokes_freerouting():
+    assert importlib.util.find_spec("backend.app.routing.engine") is None
+    assert importlib.util.find_spec("backend.app.routing.router_engine") is None
 
     up = client.post(
         "/api/pcb/upload",

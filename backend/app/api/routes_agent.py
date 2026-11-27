@@ -10,10 +10,13 @@ from pydantic import BaseModel
 
 try:
     from app.agents.cooper import CooperAgent, CooperTools
-    from app.routing.engine import RoutingEngine
+    _NATIVE_ENGINE_INFO = {
+    "name": "PCBai Native Deterministic Router",
+    "version": "2.4.0",
+    "mode": "native-deterministic",
+}
 except ImportError:
     from backend.app.agents.cooper import CooperAgent, CooperTools
-    from backend.app.routing.engine import RoutingEngine
 
 router = APIRouter(prefix="/api/assistant", tags=["AI Engineering Assistant"])
 
@@ -74,5 +77,5 @@ async def list_agent_tools():
     return {
         "agent": "Cooper AI Engineering Assistant",
         "tools": CooperAgent.TOOL_DEFINITIONS,
-        "engine_info": RoutingEngine.get_engine_info(),
+        "engine_info": _NATIVE_ENGINE_INFO,
     }

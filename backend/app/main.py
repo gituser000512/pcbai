@@ -20,13 +20,16 @@ try:
     from app.api.routes_pcb import router as pcb_router
     from app.api.routes_agent import router as agent_router
     from app.api.routes_docs import router as docs_router
-    from app.routing.engine import RoutingEngine
+    _NATIVE_ENGINE_INFO = {
+    "name": "PCBai Native Deterministic Router",
+    "version": "2.4.0",
+    "mode": "native-deterministic",
+}
     from app.services.storage import StorageService
 except ImportError:
     from backend.app.api.routes_pcb import router as pcb_router
     from backend.app.api.routes_agent import router as agent_router
     from backend.app.api.routes_docs import router as docs_router
-    from backend.app.routing.engine import RoutingEngine
     from backend.app.services.storage import StorageService
 
 app = FastAPI(
@@ -55,7 +58,7 @@ async def health_check():
     return {
         "status": "online",
         "service": "PCB AI",
-        "routing_engine": RoutingEngine.get_engine_info(),
+        "routing_engine": _NATIVE_ENGINE_INFO,
         "sample_boards": StorageService.list_samples(),
     }
 
@@ -82,7 +85,7 @@ else:
             "status": "online",
             "version": "1.0.0",
             "docs_url": "/docs",
-            "engine": RoutingEngine.get_engine_info(),
+            "engine": _NATIVE_ENGINE_INFO,
         }
 
 

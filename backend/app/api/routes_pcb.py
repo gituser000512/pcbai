@@ -23,7 +23,6 @@ try:
     from app.pcb.cache import parsed_pcb_cache
     from app.pcb.setup_config import BoardSetupConfig, BoardSetupUpdateRequest
     from app.placement.optimizer import PlacementAnalyzer
-    from app.routing.engine import RoutingEngine
     from app.services.storage import StorageService
 except ImportError:
     from backend.app.evaluation.comparator import BoardComparator
@@ -33,7 +32,6 @@ except ImportError:
     from backend.app.pcb.cache import parsed_pcb_cache
     from backend.app.pcb.setup_config import BoardSetupConfig, BoardSetupUpdateRequest
     from backend.app.placement.optimizer import PlacementAnalyzer
-    from backend.app.routing.engine import RoutingEngine
     from backend.app.services.storage import StorageService
 
 # Import pcb_service for endpoints that need the richer service layer
@@ -380,9 +378,7 @@ async def route_pcb(board_id: str, req: RouteRequest = RouteRequest()):
 
     setup_cfg = _get_or_init_setup(board_id)
 
-    native_strategies = {"deterministic", "native", "native_quick", "native_balanced", "native_quality", "quick", "balanced", "quality"}
-    native_only_env = os.getenv("PCB_NATIVE_ONLY", "").lower() in ("1", "true", "yes")
-    if req.strategy in native_strategies or native_only_env:
+    if True:  # Native deterministic routing is the sole routing engine
         import uuid as _uuid
         try:
             from app.pcb.routing.models import RouteConfig

@@ -24,13 +24,11 @@ try:
     from app.analysis.board_analyzer import analyze_board
     from app.placement.placement_analyzer import analyze_placement
     from app.evaluation.drc_engine import run_design_rule_check
-    from app.routing.router_engine import execute_pcb_routing
     from app.jobs.job_manager import job_manager
 except ImportError:
     from backend.app.analysis.board_analyzer import analyze_board
     from backend.app.placement.placement_analyzer import analyze_placement
     from backend.app.evaluation.drc_engine import run_design_rule_check
-    from backend.app.routing.router_engine import execute_pcb_routing
     from backend.app.jobs.job_manager import job_manager
 
 

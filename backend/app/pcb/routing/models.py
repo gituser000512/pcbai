@@ -30,9 +30,9 @@ class RouteConfig:
     def from_profile(cls, profile: str = "balanced", **overrides: Any) -> "RouteConfig":
         """Create a RouteConfig from a named routing profile ('quick', 'balanced', 'quality')."""
         profiles = {
-            "quick": {"max_time_seconds": 10.0, "max_work_budget": 800_000, "max_routes": 150, "max_ripups": 5},
-            "balanced": {"max_time_seconds": 20.0, "max_work_budget": 2_000_000, "max_routes": 200, "max_ripups": 20},
-            "quality": {"max_time_seconds": 60.0, "max_work_budget": 6_000_000, "max_routes": 400, "max_ripups": 40},
+            "quick": {"max_time_seconds": 20.0, "max_work_budget": 2_000_000, "max_routes": 200, "max_ripups": 10},
+            "balanced": {"max_time_seconds": 60.0, "max_work_budget": 6_000_000, "max_routes": 400, "max_ripups": 25},
+            "quality": {"max_time_seconds": 120.0, "max_work_budget": 12_000_000, "max_routes": 800, "max_ripups": 50},
         }
         base = dict(profiles.get(profile.lower(), profiles["balanced"]))
         base.update({k: v for k, v in overrides.items() if v is not None})
