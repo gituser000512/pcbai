@@ -17,6 +17,7 @@ from .cleanup import merge_collinear_tracks, remove_redundant_vias
 from .grid import RoutingGrid
 from .kicad_writer import append_routes_to_kicad_pcb
 from .models import RouteAttempt, RouteConfig, RouteResult
+from .pad_escape import generate_escape_candidates
 from .pathfinder import find_path
 from .validator import validate_route
 
@@ -322,6 +323,37 @@ def route_board(
         )
 
         ok, err = validate_route(work_board, new_tracks, new_vias, net_id, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm)
+        if not ok and time.perf_counter() < deadline and work_used < cfg.max_work_budget:
+            esc1 = generate_escape_candidates(work_board, grid, p1, net_id, trace_width_mm=net_tw, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm, max_candidates=4)
+            esc2 = generate_escape_candidates(work_board, grid, p2, net_id, trace_width_mm=net_tw, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm, max_candidates=4)
+            for e1 in esc1[:2]:
+                if time.perf_counter() >= deadline or work_used >= cfg.max_work_budget:
+                    break
+                for e2 in esc2[:2]:
+                    if time.perf_counter() >= deadline or work_used >= cfg.max_work_budget:
+                        break
+                    esc_stats: Dict[str, int] = {}
+                    rem_b = max(1, cfg.max_work_budget - work_used)
+                    esc_path = find_path(
+                        grid, e1.wx, e1.wy, [e1.layer], e2.wx, e2.wy, [e2.layer],
+                        net_code=net_id, via_cost=cfg.via_cost, turn_cost=cfg.turn_cost,
+                        max_expansions=min(40000, rem_b), stats=esc_stats, deadline=deadline,
+                        history_cost=history_cost,
+                    )
+                    work_used += esc_stats.get("expansions", 0)
+                    if not esc_path:
+                        continue
+                    mid_tr, mid_via = path_to_tracks_and_vias(
+                        grid, esc_path, (e1.wx, e1.wy), (e2.wx, e2.wy),
+                        net_code=net_id, trace_width_mm=net_tw, via_size_mm=net_vs, via_drill_mm=net_vd,
+                    )
+                    cand_tr = list(e1.tracks) + mid_tr + list(e2.tracks)
+                    ok_esc, err_esc = validate_route(work_board, cand_tr, mid_via, net_id, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm)
+                    if ok_esc:
+                        new_tracks, new_vias, ok, err = cand_tr, mid_via, True, ""
+                        break
+                if ok:
+                    break
         if not ok:
             for pt in path:
                 history_cost[pt] = history_cost.get(pt, 0.0) + 2.0

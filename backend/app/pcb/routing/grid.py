@@ -183,7 +183,7 @@ class RoutingGrid:
         # Mark pads (respecting shape, rotation, and NPTH hole clearance)
         for fp in board.footprints:
             for pad in fp.pads:
-                if pad.pad_type == "np_thru_hole" or (pad.drill_mm > 0 and pad.net_code == 0 and pad.width_mm <= pad.drill_mm + 1e-3):
+                if pad.pad_type == "np_thru_hole":
                     npth_r = pad.drill_mm / 2.0 + 0.25 + trace_width_mm / 2.0
                     for lyr in layers:
                         grid.mark_circle(grid.layer_to_idx[lyr], pad.x_mm, pad.y_mm, npth_r, -1)
