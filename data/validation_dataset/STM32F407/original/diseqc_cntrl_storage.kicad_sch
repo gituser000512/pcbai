@@ -1,0 +1,14 @@
+(kicad_sch
+	(version 20260306)
+	(generator "eeschema")
+	(generator_version "10.0")
+	(uuid "819cd880-e307-44e0-a007-fc97e5954497")
+	(paper "A4")
+	(title_block
+		(title "DiSEqc Motor Control")
+		(date "2026-06-09")
+		(rev "0.5-dev")
+		(company "M0DMF ")
+	)
+	(lib_symbols)
+)

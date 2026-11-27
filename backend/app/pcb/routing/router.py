@@ -1,0 +1,402 @@
+"""Deterministic PCB autorouting orchestrator."""
+from __future__ import annotations
+
+import copy
+import time
+from typing import Dict, List, Optional, Tuple
+
+try:
+    from app.pcb.connectivity import _expand_layers, analyze_board_connectivity
+    from app.pcb.parser import PCBBoard, Pad, TrackSegment, Via
+except ImportError:
+    from backend.app.pcb.connectivity import _expand_layers, analyze_board_connectivity
+    from backend.app.pcb.parser import PCBBoard, Pad, TrackSegment, Via
+
+from .geometry import path_to_tracks_and_vias
+from .cleanup import merge_collinear_tracks, remove_redundant_vias
+from .grid import RoutingGrid
+from .kicad_writer import append_routes_to_kicad_pcb
+from .models import RouteAttempt, RouteConfig, RouteResult
+from .pathfinder import find_path
+from .validator import validate_route
+
+
+def _find_pad(board: PCBBoard, ref: str, pad_id: str) -> Optional[Pad]:
+    for fp in board.footprints:
+        if fp.reference == ref:
+            for p in fp.pads:
+                if p.pad_id == pad_id:
+                    return p
+    return None
+
+
+def route_board(
+    board: PCBBoard,
+    config: Optional[RouteConfig] = None,
+    original_text: Optional[str] = None,
+) -> RouteResult:
+    """Route incomplete nets on a PCBBoard deterministically."""
+    cfg = config or RouteConfig()
+    t0 = time.perf_counter()
+
+    work_board = copy.deepcopy(board)
+    conn_before = analyze_board_connectivity(work_board)
+    copper_layers = work_board.copper_layers or ["F.Cu", "B.Cu"]
+
+    effective_layers = cfg.allowed_layers if cfg.allowed_layers is not None else (copper_layers or ["F.Cu", "B.Cu"])
+    grid = RoutingGrid.from_board(
+        work_board,
+        res_mm=cfg.grid_res_mm,
+        clearance_mm=cfg.clearance_mm,
+        trace_width_mm=cfg.trace_width_mm,
+        allowed_layers=effective_layers,
+    )
+
+    attempts: List[RouteAttempt] = []
+    generated_tracks: List[TrackSegment] = []
+    generated_vias: List[Via] = []
+    warnings: List[str] = []
+    validation_errors: List[str] = []
+
+    routes_attempted = 0
+    routes_succeeded = 0
+    routes_failed = 0
+    work_used = 0
+    ripups_used = 0
+    termination_reason = "completed"
+    net_order_log: List[Dict[str, Any]] = []
+    seen_nets_in_log: set[int] = set()
+    committed_nets: set[int] = set()
+
+    current_conn = conn_before
+    failed_pairs: set[Tuple[int, str, str, str, str]] = set()
+    protected_nets: set[str] = set(cfg.protected_net_names or [])
+
+    if cfg.rule_manager is not None:
+        unsupported = cfg.rule_manager.get_unsupported_mandatory_rules()
+        if unsupported:
+            return RouteResult(
+                routes_attempted=0,
+                routes_succeeded=0,
+                routes_failed=0,
+                tracks_generated=0,
+                vias_generated=0,
+                nets_completed=0,
+                nets_still_incomplete=int(conn_before.get("incomplete_nets", 0)),
+                connectivity_before=conn_before,
+                connectivity_after=conn_before,
+                attempts=[],
+                duration_seconds=round(time.perf_counter() - t0, 3),
+                termination_reason="unsupported_mandatory_constraint",
+                warnings=["Routing rejected due to unsupported mandatory constraints"],
+                validation_errors=[
+                    f"Unsupported mandatory constraint: {r.rule_id} ({r.category})" for r in unsupported
+                ],
+            )
+        for n_info in current_conn.get("nets", []):
+            n_name = n_info.get("net_name", "")
+            if n_name and cfg.rule_manager.resolve_net_constraints(n_name).is_protected:
+                protected_nets.add(n_name)
+
+    while True:
+        if routes_attempted >= cfg.max_routes:
+            termination_reason = "max_routes_reached"
+            break
+        if work_used >= cfg.max_work_budget:
+            termination_reason = "work_budget_exhausted"
+            warnings.append("Deterministic work budget exhausted")
+            break
+        if time.perf_counter() - t0 > cfg.max_time_seconds:
+            termination_reason = "safety_timeout"
+            warnings.append("Safety timeout reached")
+            break
+
+        candidates = current_conn.get("missing_connection_candidates", [])
+        if protected_nets:
+            candidates = [c for c in candidates if c.get("net_name") not in protected_nets]
+        if cfg.selected_net_ids is not None:
+            allowed = set(cfg.selected_net_ids)
+            candidates = [c for c in candidates if c["net_id"] in allowed]
+
+        # Deterministic net ordering: fewest unconnected components first, then shortest distance
+        comp_map = {n["net_id"]: n.get("connected_components", 2) for n in current_conn.get("nets", [])}
+        candidates = sorted(
+            candidates,
+            key=lambda c: (
+                comp_map.get(c["net_id"], 999),
+                c.get("distance_mm", 0.0),
+                c["net_id"],
+                c["from_ref"],
+                c["from_pad"],
+                c["to_ref"],
+                c["to_pad"],
+            ),
+        )
+
+        # Pick first candidate not yet failed
+        cand = None
+        for c in candidates:
+            key = (c["net_id"], c["from_ref"], c["from_pad"], c["to_ref"], c["to_pad"])
+            if key not in failed_pairs:
+                cand = c
+                break
+        if cand is None:
+            termination_reason = "completed" if (routes_succeeded > 0 or not candidates) else "no_route_found"
+            break
+
+        if cand["net_id"] not in seen_nets_in_log:
+            seen_nets_in_log.add(cand["net_id"])
+            net_order_log.append({
+                "net_id": cand["net_id"],
+                "net_name": cand["net_name"],
+                "components": comp_map.get(cand["net_id"], 0),
+                "distance_mm": cand.get("distance_mm", 0.0),
+                "reason": "fewest_components_then_shortest_distance",
+            })
+
+        routes_attempted += 1
+        net_id = cand["net_id"]
+        net_name = cand["net_name"]
+        p1 = _find_pad(work_board, cand["from_ref"], cand["from_pad"])
+        p2 = _find_pad(work_board, cand["to_ref"], cand["to_pad"])
+        key = (net_id, cand["from_ref"], cand["from_pad"], cand["to_ref"], cand["to_pad"])
+
+        if p1 is None or p2 is None:
+            routes_failed += 1
+            failed_pairs.add(key)
+            attempts.append(
+                RouteAttempt(
+                    net_id=net_id,
+                    net_name=net_name,
+                    from_ref=cand["from_ref"],
+                    from_pad=cand["from_pad"],
+                    to_ref=cand["to_ref"],
+                    to_pad=cand["to_pad"],
+                    success=False,
+                    reason="Pad not found on board",
+                )
+            )
+            continue
+
+        l1 = sorted(_expand_layers(p1.layers, copper_layers) & set(grid.layers))
+        l2 = sorted(_expand_layers(p2.layers, copper_layers) & set(grid.layers))
+
+        path_stats: Dict[str, int] = {}
+        remaining_budget = max(1, cfg.max_work_budget - work_used)
+        path = find_path(
+            grid,
+            p1.x_mm,
+            p1.y_mm,
+            l1,
+            p2.x_mm,
+            p2.y_mm,
+            l2,
+            net_code=net_id,
+            via_cost=cfg.via_cost,
+            turn_cost=cfg.turn_cost,
+            max_expansions=min(80000, remaining_budget),
+            stats=path_stats,
+        )
+        work_used += path_stats.get("expansions", 0)
+
+        if not path and cfg.enable_ripup and ripups_used < cfg.max_ripups and committed_nets and not cfg.dry_run and work_used < cfg.max_work_budget:
+            mx = (p1.x_mm + p2.x_mm) / 2.0
+            my = (p1.y_mm + p2.y_mm) / 2.0
+            best_rip_net = None
+            best_dist = float("inf")
+            for tr in generated_tracks:
+                if tr.net_code in committed_nets and tr.net_code != net_id:
+                    d = min(
+                        ((tr.x1_mm - mx) ** 2 + (tr.y1_mm - my) ** 2),
+                        ((tr.x2_mm - mx) ** 2 + (tr.y2_mm - my) ** 2),
+                    )
+                    if d < best_dist:
+                        best_dist = d
+                        best_rip_net = tr.net_code
+            if best_rip_net is not None:
+                ripups_used += 1
+                snap_wb_tr = list(work_board.tracks)
+                snap_wb_via = list(work_board.vias)
+                snap_gen_tr = list(generated_tracks)
+                snap_gen_via = list(generated_vias)
+
+                ripped_tr_ids = {id(t) for t in generated_tracks if t.net_code == best_rip_net}
+                ripped_via_ids = {id(v) for v in generated_vias if v.net_code == best_rip_net}
+                work_board.tracks = [t for t in work_board.tracks if id(t) not in ripped_tr_ids]
+                work_board.vias = [v for v in work_board.vias if id(v) not in ripped_via_ids]
+                generated_tracks = [t for t in generated_tracks if id(t) not in ripped_tr_ids]
+                generated_vias = [v for v in generated_vias if id(v) not in ripped_via_ids]
+
+                grid = RoutingGrid.from_board(
+                    work_board,
+                    res_mm=cfg.grid_res_mm,
+                    clearance_mm=cfg.clearance_mm,
+                    trace_width_mm=cfg.trace_width_mm,
+                    allowed_layers=effective_layers,
+                )
+                rip_stats: Dict[str, int] = {}
+                rem = max(1, cfg.max_work_budget - work_used)
+                path = find_path(
+                    grid, p1.x_mm, p1.y_mm, l1, p2.x_mm, p2.y_mm, l2,
+                    net_code=net_id, via_cost=cfg.via_cost, turn_cost=cfg.turn_cost,
+                    max_expansions=min(80000, rem), stats=rip_stats,
+                )
+                work_used += rip_stats.get("expansions", 0)
+                if not path:
+                    work_board.tracks = snap_wb_tr
+                    work_board.vias = snap_wb_via
+                    generated_tracks = snap_gen_tr
+                    generated_vias = snap_gen_via
+                    grid = RoutingGrid.from_board(
+                        work_board,
+                        res_mm=cfg.grid_res_mm,
+                        clearance_mm=cfg.clearance_mm,
+                        trace_width_mm=cfg.trace_width_mm,
+                        allowed_layers=effective_layers,
+                    )
+                else:
+                    committed_nets.discard(best_rip_net)
+
+        if not path:
+            routes_failed += 1
+            failed_pairs.add(key)
+            attempts.append(
+                RouteAttempt(
+                    net_id=net_id,
+                    net_name=net_name,
+                    from_ref=cand["from_ref"],
+                    from_pad=cand["from_pad"],
+                    to_ref=cand["to_ref"],
+                    to_pad=cand["to_pad"],
+                    success=False,
+                    reason="No geometric path found",
+                )
+            )
+            continue
+
+        new_tracks, new_vias = path_to_tracks_and_vias(
+            grid,
+            path,
+            (p1.x_mm, p1.y_mm),
+            (p2.x_mm, p2.y_mm),
+            net_code=net_id,
+            trace_width_mm=cfg.trace_width_mm,
+            via_size_mm=cfg.via_size_mm,
+            via_drill_mm=cfg.via_drill_mm,
+        )
+
+        ok, err = validate_route(work_board, new_tracks, new_vias, net_id, clearance_mm=cfg.clearance_mm, edge_clearance_mm=cfg.edge_clearance_mm)
+        if not ok:
+            routes_failed += 1
+            failed_pairs.add(key)
+            validation_errors.append(f"Net {net_name}: {err}")
+            attempts.append(
+                RouteAttempt(
+                    net_id=net_id,
+                    net_name=net_name,
+                    from_ref=cand["from_ref"],
+                    from_pad=cand["from_pad"],
+                    to_ref=cand["to_ref"],
+                    to_pad=cand["to_pad"],
+                    success=False,
+                    reason=f"Clearance constraint blocked: {err}",
+                )
+            )
+            continue
+
+        # Accept route into working board & grid
+        if not new_tracks and not new_vias:
+            failed_pairs.add(key)
+        if not cfg.dry_run:
+            committed_nets.add(net_id)
+            work_board.tracks.extend(new_tracks)
+            work_board.vias.extend(new_vias)
+            generated_tracks.extend(new_tracks)
+            generated_vias.extend(new_vias)
+
+            inflate = cfg.clearance_mm + cfg.trace_width_mm / 2.0
+            for tr in new_tracks:
+                if tr.layer in grid.layer_to_idx:
+                    grid.mark_segment(
+                        grid.layer_to_idx[tr.layer],
+                        tr.x1_mm,
+                        tr.y1_mm,
+                        tr.x2_mm,
+                        tr.y2_mm,
+                        tr.width_mm / 2.0 + inflate,
+                        net_id,
+                    )
+            for via in new_vias:
+                for lyr in grid.layers:
+                    if lyr in via.layers:
+                        grid.mark_circle(
+                            grid.layer_to_idx[lyr],
+                            via.x_mm,
+                            via.y_mm,
+                            via.size_mm / 2.0 + inflate,
+                            net_id,
+                        )
+            current_conn = analyze_board_connectivity(work_board)
+        else:
+            failed_pairs.add(key)
+
+        routes_succeeded += 1
+        attempts.append(
+            RouteAttempt(
+                net_id=net_id,
+                net_name=net_name,
+                from_ref=cand["from_ref"],
+                from_pad=cand["from_pad"],
+                to_ref=cand["to_ref"],
+                to_pad=cand["to_pad"],
+                success=True,
+                tracks_added=len(new_tracks),
+                vias_added=len(new_vias),
+            )
+        )
+
+    # Post-route geometry cleanup with safety validation & rollback
+    if not cfg.dry_run and (generated_tracks or generated_vias):
+        cleaned_vias = remove_redundant_vias(generated_vias, generated_tracks, work_board)
+        cleaned_tracks = merge_collinear_tracks(generated_tracks, work_board, cleaned_vias)
+        if len(cleaned_tracks) != len(generated_tracks) or len(cleaned_vias) != len(generated_vias):
+            base_board = copy.deepcopy(board)
+            cleanup_ok = True
+            for nc in sorted({t.net_code for t in cleaned_tracks} | {v.net_code for v in cleaned_vias}):
+                nt = [t for t in cleaned_tracks if t.net_code == nc]
+                nv = [v for v in cleaned_vias if v.net_code == nc]
+                ok, _ = validate_route(base_board, nt, nv, nc, clearance_mm=cfg.clearance_mm, edge_clearance_mm=cfg.edge_clearance_mm)
+                if not ok:
+                    cleanup_ok = False
+                    break
+                base_board.tracks.extend(nt)
+                base_board.vias.extend(nv)
+            if cleanup_ok:
+                generated_tracks = cleaned_tracks
+                generated_vias = cleaned_vias
+                work_board = base_board
+
+    conn_after = analyze_board_connectivity(work_board)
+    output_pcb: Optional[str] = None
+    if original_text is not None and not cfg.dry_run and (generated_tracks or generated_vias):
+        output_pcb = append_routes_to_kicad_pcb(original_text, generated_tracks, generated_vias)
+
+    return RouteResult(
+        routes_attempted=routes_attempted,
+        routes_succeeded=routes_succeeded,
+        routes_failed=routes_failed,
+        tracks_generated=len(generated_tracks),
+        vias_generated=len(generated_vias),
+        nets_completed=conn_after["fully_connected_nets"],
+        nets_still_incomplete=conn_after["incomplete_nets"],
+        connectivity_before=conn_before,
+        connectivity_after=conn_after,
+        attempts=attempts,
+        validation_errors=validation_errors,
+        warnings=warnings,
+        duration_seconds=round(time.perf_counter() - t0, 3),
+        work_used=work_used,
+        termination_reason=termination_reason,
+        net_order_log=net_order_log,
+        output_kicad_pcb=output_pcb,
+    )

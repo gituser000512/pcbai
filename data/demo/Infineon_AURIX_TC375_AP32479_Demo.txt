@@ -1,0 +1,6 @@
+Infineon AURIX TC375 Hardware Design Guidelines (Demo Reference — AP32479)
+Device: SAK-TC375TP-96F300W (LQFP-176)
+Minimum trace width: 0.12 mm
+Minimum clearance: 0.15 mm
+Board edge clearance: 0.30 mm
+Place 100 nF decoupling capacitor close to VDD and VDDP3 supply pins.

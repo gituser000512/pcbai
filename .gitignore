@@ -1,0 +1,70 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+.venv/
+venv/
+env/
+ENV/
+backend/venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Frontend dependencies and build output
+node_modules/
+frontend/dist/
+frontend/build/
+frontend/.vite/
+frontend/.next/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Local application output
+uploads/
+outputs/
+artifacts/
+logs/
+*.log
+*.tmp
+*.temp
+backend/data/jobs/
+backend/data/projects/
+backend/data/solutions/
+backend/data/uploads/
+data/jobs/
+data/uploads/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/*
+!.vscode/settings.json
+
+# KiCad local/session files and generated outputs
+*.kicad_prl
+*.kicad_sch-bak
+*.kicad_pcb-bak
+*.lck
+
+# Local third-party/reference checkouts and packaged binaries
+reference_repos/
+references/
+backend/bin/
+

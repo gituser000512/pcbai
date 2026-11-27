@@ -1,0 +1,119 @@
+"""Deterministic 2-layer A* pathfinder with via and turn penalties."""
+from __future__ import annotations
+
+import heapq
+import math
+import time
+from typing import Dict, List, Optional, Tuple
+
+from .grid import RoutingGrid
+
+# 8-connected planar moves: (dx, dy, base_cost)
+_MOVES: List[Tuple[int, int, float]] = [
+    (1, 0, 1.0),
+    (-1, 0, 1.0),
+    (0, 1, 1.0),
+    (0, -1, 1.0),
+    (1, 1, 1.4142),
+    (1, -1, 1.4142),
+    (-1, 1, 1.4142),
+    (-1, -1, 1.4142),
+]
+
+
+def find_path(
+    grid: RoutingGrid,
+    start_x: float,
+    start_y: float,
+    start_layers: List[str],
+    end_x: float,
+    end_y: float,
+    end_layers: List[str],
+    net_code: int,
+    via_cost: float = 10.0,
+    turn_cost: float = 0.5,
+    max_expansions: int = 80000,
+    stats: Optional[Dict[str, int]] = None,
+    deadline: Optional[float] = None,
+) -> Optional[List[Tuple[int, int, int]]]:
+    """Find a deterministic path [(layer_idx, gx, gy), ...] using 3D A*."""
+    sx, sy = grid.to_grid(start_x, start_y)
+    ex, ey = grid.to_grid(end_x, end_y)
+
+    s_indices = [grid.layer_to_idx[l] for l in start_layers if l in grid.layer_to_idx]
+    e_indices = {grid.layer_to_idx[l] for l in end_layers if l in grid.layer_to_idx}
+    if not s_indices or not e_indices:
+        if stats is not None:
+            stats["expansions"] = 0
+        return None
+
+    def heuristic(gx: int, gy: int) -> float:
+        dx = abs(gx - ex)
+        dy = abs(gy - ey)
+        return (dx + dy) + (1.4142 - 2.0) * min(dx, dy)
+
+    # State: (layer_idx, gx, gy), tie-broken deterministically
+    open_heap: List[Tuple[float, int, Tuple[int, int, int], Optional[Tuple[int, int]]]] = []
+    g_score: Dict[Tuple[int, int, int], float] = {}
+    came_from: Dict[Tuple[int, int, int], Tuple[int, int, int]] = {}
+    counter = 0
+
+    for li in s_indices:
+        st = (li, sx, sy)
+        g_score[st] = 0.0
+        heapq.heappush(open_heap, (heuristic(sx, sy), counter, st, None))
+        counter += 1
+
+    expansions = 0
+    while open_heap and expansions < max_expansions:
+        if deadline is not None and (expansions & 1023) == 0 and time.perf_counter() > deadline:
+            break
+        _, _, current, prev_dir = heapq.heappop(open_heap)
+        expansions += 1
+        cl, cx, cy = current
+
+        if cx == ex and cy == ey and cl in e_indices:
+            if stats is not None:
+                stats["expansions"] = expansions
+            path = [current]
+            while current in came_from:
+                current = came_from[current]
+                path.append(current)
+            path.reverse()
+            return path
+
+        cur_g = g_score[current]
+
+        # Planar neighbors
+        for dx, dy, step_cost in _MOVES:
+            nx, ny = cx + dx, cy + dy
+            if not grid.is_passable(cl, nx, ny, net_code):
+                continue
+            nxt = (cl, nx, ny)
+            t_pen = turn_cost if (prev_dir is not None and prev_dir != (dx, dy)) else 0.0
+            tentative_g = cur_g + step_cost + t_pen
+            if tentative_g < g_score.get(nxt, float("inf")):
+                g_score[nxt] = tentative_g
+                came_from[nxt] = current
+                f = tentative_g + heuristic(nx, ny)
+                heapq.heappush(open_heap, (f, counter, nxt, (dx, dy)))
+                counter += 1
+
+        # Layer transitions (vias)
+        for nl in range(len(grid.layers)):
+            if nl == cl:
+                continue
+            if not grid.is_passable(nl, cx, cy, net_code):
+                continue
+            nxt = (nl, cx, cy)
+            tentative_g = cur_g + via_cost
+            if tentative_g < g_score.get(nxt, float("inf")):
+                g_score[nxt] = tentative_g
+                came_from[nxt] = current
+                f = tentative_g + heuristic(cx, cy)
+                heapq.heappush(open_heap, (f, counter, nxt, None))
+                counter += 1
+
+    if stats is not None:
+        stats["expansions"] = expansions
+    return None
