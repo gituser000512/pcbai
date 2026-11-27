@@ -298,7 +298,7 @@ export async function routeBoard(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      strategy: params?.strategy ?? "default",
+      strategy: params?.strategy ?? "deterministic",
       max_passes: params?.max_passes ?? 20,
       threads: params?.threads ?? 1,
     }),

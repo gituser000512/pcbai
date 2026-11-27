@@ -8,6 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import os
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -379,7 +380,9 @@ async def route_pcb(board_id: str, req: RouteRequest = RouteRequest()):
 
     setup_cfg = _get_or_init_setup(board_id)
 
-    if req.strategy == "deterministic":
+    native_strategies = {"deterministic", "native", "native_quick", "native_balanced", "native_quality", "quick", "balanced", "quality"}
+    native_only_env = os.getenv("PCB_NATIVE_ONLY", "").lower() in ("1", "true", "yes")
+    if req.strategy in native_strategies or native_only_env:
         import uuid as _uuid
         try:
             from app.pcb.routing.models import RouteConfig
