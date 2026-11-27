@@ -165,12 +165,23 @@ def validate_route(
 
         for otr in board.tracks:
             if otr.net_code != net_code and otr.layer == tr.layer:
+                minx, miny, maxx, maxy = tr_poly.bounds
+                ominx = min(otr.x1_mm, otr.x2_mm) - otr.width_mm / 2.0 - clearance_mm
+                omaxx = max(otr.x1_mm, otr.x2_mm) + otr.width_mm / 2.0 + clearance_mm
+                ominy = min(otr.y1_mm, otr.y2_mm) - otr.width_mm / 2.0 - clearance_mm
+                omaxy = max(otr.y1_mm, otr.y2_mm) + otr.width_mm / 2.0 + clearance_mm
+                if maxx < ominx or minx > omaxx or maxy < ominy or miny > omaxy:
+                    continue
                 err = _check_clearance(tr_poly, _track_polygon(otr), clearance_mm, tol, f"track on net {otr.net_code}")
                 if err:
                     return False, err
 
+        tr_minx, tr_miny, tr_maxx, tr_maxy = tr_poly.bounds
         for fp in board.footprints:
             for pad in fp.pads:
+                pad_r = max(pad.width_mm, pad.height_mm) / 2.0 + clearance_mm + 0.1
+                if tr_maxx < pad.x_mm - pad_r or tr_minx > pad.x_mm + pad_r or tr_maxy < pad.y_mm - pad_r or tr_miny > pad.y_mm + pad_r:
+                    continue
                 if pad.pad_type == "np_thru_hole" or (pad.drill_mm > 0 and pad.net_code == 0 and pad.width_mm <= pad.drill_mm + 1e-3):
                     drill_poly = Point(pad.x_mm, pad.y_mm).buffer(pad.drill_mm / 2.0, quad_segs=16)
                     if tr_poly.distance(drill_poly) < hole_clearance_mm - tol:
@@ -182,6 +193,9 @@ def validate_route(
 
         for ov in board.vias:
             if ov.net_code != net_code and tr.layer in _via_layers(ov, board_layers):
+                vr = ov.size_mm / 2.0 + clearance_mm + 0.1
+                if tr_maxx < ov.x_mm - vr or tr_minx > ov.x_mm + vr or tr_maxy < ov.y_mm - vr or tr_miny > ov.y_mm + vr:
+                    continue
                 err = _check_clearance(tr_poly, _via_polygon(ov), clearance_mm, tol, f"via on net {ov.net_code}")
                 if err:
                     return False, err
@@ -214,14 +228,24 @@ def validate_route(
                 if err:
                     return False, err
 
+        via_minx, via_miny, via_maxx, via_maxy = via_poly.bounds
         for otr in board.tracks:
             if otr.net_code != net_code and otr.layer in v_layers:
+                ominx = min(otr.x1_mm, otr.x2_mm) - otr.width_mm / 2.0 - clearance_mm
+                omaxx = max(otr.x1_mm, otr.x2_mm) + otr.width_mm / 2.0 + clearance_mm
+                ominy = min(otr.y1_mm, otr.y2_mm) - otr.width_mm / 2.0 - clearance_mm
+                omaxy = max(otr.y1_mm, otr.y2_mm) + otr.width_mm / 2.0 + clearance_mm
+                if via_maxx < ominx or via_minx > omaxx or via_maxy < ominy or via_miny > omaxy:
+                    continue
                 err = _check_clearance(via_poly, _track_polygon(otr), clearance_mm, tol, f"track on net {otr.net_code}")
                 if err:
                     return False, err
 
         for fp in board.footprints:
             for pad in fp.pads:
+                pad_r = max(pad.width_mm, pad.height_mm) / 2.0 + max(clearance_mm, hole_to_hole_mm, hole_clearance_mm) + 0.1
+                if via_maxx < pad.x_mm - pad_r or via_minx > pad.x_mm + pad_r or via_maxy < pad.y_mm - pad_r or via_miny > pad.y_mm + pad_r:
+                    continue
                 if pad.drill_mm > 0:
                     center_dist = math.hypot(via.x_mm - pad.x_mm, via.y_mm - pad.y_mm)
                     hole_dist = center_dist - (via.drill_mm / 2.0 + pad.drill_mm / 2.0)

@@ -64,6 +64,9 @@ def find_path(
         heapq.heappush(open_heap, (heuristic(sx, sy), counter, st, None))
         counter += 1
 
+    cells = grid.cells
+    gnx = grid.nx
+    gny = grid.ny
     expansions = 0
     while open_heap and expansions < max_expansions:
         if deadline is not None and (expansions & 1023) == 0 and time.perf_counter() > deadline:
@@ -83,11 +86,15 @@ def find_path(
             return path
 
         cur_g = g_score[current]
+        layer_grid = cells[cl]
 
         # Planar neighbors
         for dx, dy, step_cost in _MOVES:
             nx, ny = cx + dx, cy + dy
-            if not grid.is_passable(cl, nx, ny, net_code):
+            if not (0 <= nx < gnx and 0 <= ny < gny):
+                continue
+            val = layer_grid[nx][ny]
+            if val != 0 and val != net_code:
                 continue
             nxt = (cl, nx, ny)
             t_pen = turn_cost if (prev_dir is not None and prev_dir != (dx, dy)) else 0.0

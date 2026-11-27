@@ -30,6 +30,25 @@ def _find_pad(board: PCBBoard, ref: str, pad_id: str) -> Optional[Pad]:
     return None
 
 
+def _resolve_net_rules(cfg: RouteConfig, net_name: str) -> Tuple[float, float, float, float]:
+    """Resolve (trace_width_mm, clearance_mm, via_size_mm, via_drill_mm) for a net."""
+    tw = cfg.trace_width_mm
+    cl = cfg.clearance_mm
+    vs = cfg.via_size_mm
+    vd = cfg.via_drill_mm
+    if cfg.rule_manager is not None and net_name:
+        nc = cfg.rule_manager.resolve_net_constraints(net_name)
+        if getattr(nc, "min_track_width_mm", None):
+            tw = max(tw, float(nc.min_track_width_mm))
+        if getattr(nc, "min_clearance_mm", None):
+            cl = max(cl, float(nc.min_clearance_mm))
+        if getattr(nc, "min_via_diameter_mm", None):
+            vs = max(vs, float(nc.min_via_diameter_mm))
+        if getattr(nc, "min_via_drill_mm", None):
+            vd = max(vd, float(nc.min_via_drill_mm))
+    return tw, cl, vs, vd
+
+
 def route_board(
     board: PCBBoard,
     config: Optional[RouteConfig] = None,
@@ -38,6 +57,7 @@ def route_board(
     """Route incomplete nets on a PCBBoard deterministically."""
     cfg = config or RouteConfig()
     t0 = time.perf_counter()
+    deadline = t0 + cfg.max_time_seconds
 
     work_board = copy.deepcopy(board)
     conn_before = analyze_board_connectivity(work_board)
@@ -49,6 +69,7 @@ def route_board(
         res_mm=cfg.grid_res_mm,
         clearance_mm=cfg.clearance_mm,
         trace_width_mm=cfg.trace_width_mm,
+        edge_clearance_mm=cfg.edge_clearance_mm,
         allowed_layers=effective_layers,
     )
 
@@ -196,6 +217,7 @@ def route_board(
             turn_cost=cfg.turn_cost,
             max_expansions=min(80000, remaining_budget),
             stats=path_stats,
+            deadline=deadline,
         )
         work_used += path_stats.get("expansions", 0)
 
@@ -232,6 +254,7 @@ def route_board(
                     res_mm=cfg.grid_res_mm,
                     clearance_mm=cfg.clearance_mm,
                     trace_width_mm=cfg.trace_width_mm,
+                    edge_clearance_mm=cfg.edge_clearance_mm,
                     allowed_layers=effective_layers,
                 )
                 rip_stats: Dict[str, int] = {}
@@ -239,7 +262,7 @@ def route_board(
                 path = find_path(
                     grid, p1.x_mm, p1.y_mm, l1, p2.x_mm, p2.y_mm, l2,
                     net_code=net_id, via_cost=cfg.via_cost, turn_cost=cfg.turn_cost,
-                    max_expansions=min(80000, rem), stats=rip_stats,
+                    max_expansions=min(80000, rem), stats=rip_stats, deadline=deadline,
                 )
                 work_used += rip_stats.get("expansions", 0)
                 if not path:
@@ -252,6 +275,7 @@ def route_board(
                         res_mm=cfg.grid_res_mm,
                         clearance_mm=cfg.clearance_mm,
                         trace_width_mm=cfg.trace_width_mm,
+                        edge_clearance_mm=cfg.edge_clearance_mm,
                         allowed_layers=effective_layers,
                     )
                 else:
@@ -274,18 +298,19 @@ def route_board(
             )
             continue
 
+        net_tw, net_cl, net_vs, net_vd = _resolve_net_rules(cfg, net_name)
         new_tracks, new_vias = path_to_tracks_and_vias(
             grid,
             path,
             (p1.x_mm, p1.y_mm),
             (p2.x_mm, p2.y_mm),
             net_code=net_id,
-            trace_width_mm=cfg.trace_width_mm,
-            via_size_mm=cfg.via_size_mm,
-            via_drill_mm=cfg.via_drill_mm,
+            trace_width_mm=net_tw,
+            via_size_mm=net_vs,
+            via_drill_mm=net_vd,
         )
 
-        ok, err = validate_route(work_board, new_tracks, new_vias, net_id, clearance_mm=cfg.clearance_mm, edge_clearance_mm=cfg.edge_clearance_mm)
+        ok, err = validate_route(work_board, new_tracks, new_vias, net_id, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm)
         if not ok:
             routes_failed += 1
             failed_pairs.add(key)
@@ -314,7 +339,7 @@ def route_board(
             generated_tracks.extend(new_tracks)
             generated_vias.extend(new_vias)
 
-            inflate = cfg.clearance_mm + cfg.trace_width_mm / 2.0
+            inflate = net_cl + net_tw / 2.0
             for tr in new_tracks:
                 if tr.layer in grid.layer_to_idx:
                     grid.mark_segment(
@@ -327,8 +352,9 @@ def route_board(
                         net_id,
                     )
             for via in new_vias:
+                is_through = "*.Cu" in via.layers or len(via.layers) == 2
                 for lyr in grid.layers:
-                    if lyr in via.layers:
+                    if is_through or lyr in via.layers:
                         grid.mark_circle(
                             grid.layer_to_idx[lyr],
                             via.x_mm,
@@ -380,6 +406,17 @@ def route_board(
     output_pcb: Optional[str] = None
     if original_text is not None and not cfg.dry_run and (generated_tracks or generated_vias):
         output_pcb = append_routes_to_kicad_pcb(original_text, generated_tracks, generated_vias)
+        try:
+            from app.pcb.parser import PCBParser
+        except ImportError:
+            from backend.app.pcb.parser import PCBParser
+        reparsed = PCBParser.from_string(output_pcb)
+        reparsed_conn = analyze_board_connectivity(reparsed)
+        if reparsed_conn.get("incomplete_nets", 0) > conn_after.get("incomplete_nets", 0):
+            warnings.append(
+                f"Post-export connectivity check: reparsed incomplete_nets={reparsed_conn.get('incomplete_nets')} "
+                f"> in-memory incomplete_nets={conn_after.get('incomplete_nets')}"
+            )
 
     return RouteResult(
         routes_attempted=routes_attempted,

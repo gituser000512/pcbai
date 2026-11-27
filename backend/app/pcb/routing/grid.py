@@ -47,6 +47,14 @@ class RoutingGrid:
             round(self.min_y + gy * self.res, 4),
         )
 
+    def _set_cell(self, layer_idx: int, gx: int, gy: int, net_code: int) -> None:
+        """Set cell value without allowing different-net clearance zones to overwrite each other."""
+        cur = self.cells[layer_idx][gx][gy]
+        if cur == 0 or cur == net_code:
+            self.cells[layer_idx][gx][gy] = net_code
+        elif net_code == -1 or cur > 0:
+            self.cells[layer_idx][gx][gy] = -1
+
     def mark_rect(
         self,
         layer_idx: int,
@@ -58,11 +66,63 @@ class RoutingGrid:
     ) -> None:
         gx1, gy1 = self.to_grid(min(x1, x2), min(y1, y2))
         gx2, gy2 = self.to_grid(max(x1, x2), max(y1, y2))
-        grid = self.cells[layer_idx]
         for gx in range(gx1, gx2 + 1):
-            col = grid[gx]
             for gy in range(gy1, gy2 + 1):
-                col[gy] = net_code
+                self._set_cell(layer_idx, gx, gy, net_code)
+
+    def mark_rotated_rect(
+        self,
+        layer_idx: int,
+        cx: float,
+        cy: float,
+        half_w: float,
+        half_h: float,
+        angle_deg: float,
+        net_code: int,
+    ) -> None:
+        """Mark an arbitrarily rotated rectangle on the grid."""
+        rad = math.radians(angle_deg)
+        cos_a = math.cos(rad)
+        sin_a = math.sin(rad)
+        # Conservative axis-aligned bounding box of rotated rect
+        bbox_hw = abs(half_w * cos_a) + abs(half_h * sin_a)
+        bbox_hh = abs(half_w * sin_a) + abs(half_h * cos_a)
+        gx1, gy1 = self.to_grid(cx - bbox_hw, cy - bbox_hh)
+        gx2, gy2 = self.to_grid(cx + bbox_hw, cy + bbox_hh)
+        for gx in range(gx1, gx2 + 1):
+            wx = self.min_x + gx * self.res - cx
+            for gy in range(gy1, gy2 + 1):
+                wy = self.min_y + gy * self.res - cy
+                # Rotate point into pad-local coordinates
+                lx = wx * cos_a - wy * sin_a
+                ly = wx * sin_a + wy * cos_a
+                if abs(lx) <= half_w and abs(ly) <= half_h:
+                    self._set_cell(layer_idx, gx, gy, net_code)
+
+    def mark_polygon(
+        self,
+        layer_idx: int,
+        outline: List[Tuple[float, float]],
+        net_code: int,
+        inflate_mm: float = 0.0,
+    ) -> None:
+        """Mark a polygon region on the grid using point-in-polygon."""
+        from shapely.geometry import Point, Polygon
+
+        poly = Polygon(outline)
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if inflate_mm > 0:
+            poly = poly.buffer(inflate_mm)
+        minx, miny, maxx, maxy = poly.bounds
+        gx1, gy1 = self.to_grid(minx, miny)
+        gx2, gy2 = self.to_grid(maxx, maxy)
+        for gx in range(gx1, gx2 + 1):
+            wx = self.min_x + gx * self.res
+            for gy in range(gy1, gy2 + 1):
+                wy = self.min_y + gy * self.res
+                if poly.contains(Point(wx, wy)):
+                    self._set_cell(layer_idx, gx, gy, net_code)
 
     def mark_circle(
         self,
@@ -75,15 +135,13 @@ class RoutingGrid:
         gx1, gy1 = self.to_grid(cx - radius, cy - radius)
         gx2, gy2 = self.to_grid(cx + radius, cy + radius)
         r2 = radius * radius
-        grid = self.cells[layer_idx]
         for gx in range(gx1, gx2 + 1):
             wx = self.min_x + gx * self.res
             dx2 = (wx - cx) ** 2
-            col = grid[gx]
             for gy in range(gy1, gy2 + 1):
                 wy = self.min_y + gy * self.res
                 if dx2 + (wy - cy) ** 2 <= r2:
-                    col[gy] = net_code
+                    self._set_cell(layer_idx, gx, gy, net_code)
 
     def mark_segment(
         self,
@@ -122,15 +180,23 @@ class RoutingGrid:
         grid = cls(b.min_x, b.min_y, b.max_x, b.max_y, res_mm=res_mm, layers=layers)
         inflate = clearance_mm + trace_width_mm / 2.0
 
-        # Mark pads
+        # Mark pads (respecting shape and rotation)
         for fp in board.footprints:
             for pad in fp.pads:
                 pad_layers = layers if "*.Cu" in pad.layers else [l for l in pad.layers if l in grid.layer_to_idx]
+                nc = pad.net_code if pad.net_code > 0 else -1
+                shape = (pad.shape or "rect").lower()
+                rot = getattr(pad, "angle_deg", getattr(pad, "rotation_deg", 0.0)) or 0.0
                 hw = pad.width_mm / 2.0 + inflate
                 hh = pad.height_mm / 2.0 + inflate
                 for lyr in pad_layers:
                     li = grid.layer_to_idx[lyr]
-                    grid.mark_rect(li, pad.x_mm - hw, pad.y_mm - hh, pad.x_mm + hw, pad.y_mm + hh, pad.net_code if pad.net_code > 0 else -1)
+                    if shape == "circle" or (shape == "oval" and abs(pad.width_mm - pad.height_mm) < 1e-4):
+                        grid.mark_circle(li, pad.x_mm, pad.y_mm, max(hw, hh), nc)
+                    elif abs(rot) > 1e-3:
+                        grid.mark_rotated_rect(li, pad.x_mm, pad.y_mm, hw, hh, rot, nc)
+                    else:
+                        grid.mark_rect(li, pad.x_mm - hw, pad.y_mm - hh, pad.x_mm + hw, pad.y_mm + hh, nc)
 
         # Mark existing tracks
         for tr in board.tracks:
@@ -138,21 +204,20 @@ class RoutingGrid:
                 li = grid.layer_to_idx[tr.layer]
                 grid.mark_segment(li, tr.x1_mm, tr.y1_mm, tr.x2_mm, tr.y2_mm, tr.width_mm / 2.0 + inflate, tr.net_code if tr.net_code > 0 else -1)
 
-        # Mark existing vias
+        # Mark existing vias (through-vias span all copper layers)
         for via in board.vias:
+            is_through = "*.Cu" in via.layers or len(via.layers) == 2
             for lyr in layers:
-                if "*.Cu" in via.layers or lyr in via.layers:
+                if is_through or lyr in via.layers:
                     li = grid.layer_to_idx[lyr]
                     grid.mark_circle(li, via.x_mm, via.y_mm, via.size_mm / 2.0 + inflate, via.net_code if via.net_code > 0 else -1)
 
-        # Mark keepout zones
+        # Mark keepout zones using exact polygon
         for z in getattr(board, "zones", []):
-            if z.is_keepout and z.outline:
-                xs = [p[0] for p in z.outline]
-                ys = [p[1] for p in z.outline]
-                for lyr in z.layers:
-                    if lyr in grid.layer_to_idx:
-                        grid.mark_rect(grid.layer_to_idx[lyr], min(xs), min(ys), max(xs), max(ys), -1)
+            if z.is_keepout and z.outline and len(z.outline) >= 3:
+                target_layers = layers if not z.layers else [l for l in z.layers if l in grid.layer_to_idx]
+                for lyr in target_layers:
+                    grid.mark_polygon(grid.layer_to_idx[lyr], z.outline, -1, inflate_mm=trace_width_mm / 2.0 + 0.05)
 
         # Mark Edge.Cuts geometry (board outline & footprint-local cutouts)
         from .validator import edge_cut_geometries
