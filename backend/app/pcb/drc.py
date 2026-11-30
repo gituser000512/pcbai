@@ -361,6 +361,13 @@ class DRCEngine:
                 if layer in p.layers or "*.Cu" in p.layers:
                     geom = _pad_polygon(p)
                     layer_items.append((geom, p.net_code, p.net_name, "pad", f"{p.footprint_ref}.{p.pad_id}"))
+                    # NPTH pads have no electrical net, but their plated-free
+                    # drill is still a physical obstacle to every copper
+                    # feature on the layer.  Keep the hole separate from the
+                    # pad item so net-0 signal pads remain non-obstacles.
+                    if p.pad_type == "np_thru_hole" and p.drill_mm > 0:
+                        hole = Point(p.x_mm, p.y_mm).buffer(p.drill_mm / 2.0)
+                        layer_items.append((hole, 0, "NPTH", "npth", f"NPTH hole {p.footprint_ref}.{p.pad_id}"))
 
             # Tracks
             for t in board.tracks:
@@ -383,16 +390,18 @@ class DRCEngine:
             tree = STRtree(geometries) if geometries else None
             for i, (geom_a, net_a, name_a, type_a, desc_a) in enumerate(layer_items):
                 geom_a, net_a, name_a, type_a, desc_a = layer_items[i]
-                if net_a == 0:
-                    continue  # Unconnected pad
+                if net_a == 0 and type_a != "npth":
+                    continue  # Unconnected pad; NPTH remains physical
                 candidate_ids = tree.query(geom_a.envelope.buffer(min_clearance)) if tree else []
                 for candidate in candidate_ids:
                     j = int(candidate)
                     if j <= i:
                         continue
                     geom_b, net_b, name_b, type_b, desc_b = layer_items[j]
-                    if net_b == 0 or net_a == net_b:
-                        continue  # Same net or no net
+                    if net_a == net_b and type_b != "npth":
+                        continue  # Same net; NPTH is always physical
+                    if net_b == 0 and type_b != "npth":
+                        continue  # Unconnected pad, not a physical obstacle
 
                     # Exact distance
                     dist = geom_a.distance(geom_b)
@@ -404,7 +413,7 @@ class DRCEngine:
                             DRCViolation(
                                 rule_type="short",
                                 severity="error",
-                                description=f"Short circuit between {desc_a} ({name_a}) and {desc_b} ({name_b}) on {layer}",
+                                description=f"Physical short/obstruction between {desc_a} ({name_a}) and {desc_b} ({name_b}) on {layer}",
                                 net_a=name_a,
                                 net_b=name_b,
                                 layer=layer,

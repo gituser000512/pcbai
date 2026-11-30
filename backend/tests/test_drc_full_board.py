@@ -83,6 +83,26 @@ def test_electrical_short_violation() -> None:
     assert any(v.rule_type == "short" and v.severity == "error" for v in report.violations)
 
 
+def test_npth_drill_is_a_physical_clearance_obstacle() -> None:
+    npth = Pad(
+        footprint_ref="J1", pad_id="1", x_mm=5.0, y_mm=5.0,
+        width_mm=1.2, height_mm=1.2, pad_type="np_thru_hole", shape="circle",
+        drill_mm=0.8, layers=["*.Cu"], net_code=0, net_name="",
+    )
+    track = TrackSegment(
+        net_code=1, layer="F.Cu", x1_mm=4.0, y1_mm=5.0,
+        x2_mm=6.0, y2_mm=5.0, width_mm=0.2,
+    )
+    board = _make_board(
+        pads=[npth], tracks=[track],
+        nets={1: Net(code=1, name="SIGNAL", pad_count=0)},
+        clearance_mm=0.2,
+    )
+    report = DRCEngine.check_board(board)
+
+    assert any("NPTH hole" in v.description for v in report.violations)
+
+
 def test_board_edge_out_of_bounds_violation() -> None:
     pads = [
         Pad(
