@@ -131,3 +131,74 @@ def test_optimize_length_matching_large_skew_uses_multiple_jogs(tmp_path: Path) 
     assert after["within_tolerance"] is True
     assert after["skew_mm"] <= 0.5
     assert len(matched_board.tracks) > 2
+
+
+def test_identify_and_validate_coupled_differential_pair(tmp_path):
+    from app.pcb.routing.diff_pair import (
+        identify_differential_pairs,
+        route_differential_pair,
+        validate_differential_pair,
+    )
+
+    p = tmp_path / "pair.kicad_pcb"
+    p.write_text(SYNTHETIC_TWO_PAIR_KICAD_PCB, encoding="utf-8")
+    board = KiCadPCB.load(str(p))
+    pairs = identify_differential_pairs(board)
+    assert len(pairs) == 2
+
+    routed, skew = route_differential_pair(
+        board,
+        net_p=1,
+        net_n=2,
+        pair_spacing_mm=0.25,
+        track_width_mm=0.25,
+        clearance_mm=0.2,
+        max_skew_mm=0.5,
+    )
+    val = validate_differential_pair(
+        routed,
+        net_p=1,
+        net_n=2,
+        pair_spacing_mm=0.25,
+        track_width_mm=0.25,
+        max_skew_mm=0.5,
+    )
+    assert val["valid"] is True, f"Validation failed: {val}"
+    assert val["coupled_segments"] > 0
+    assert val["spacing_ok"] is True
+    assert val["width_ok"] is True
+    assert skew <= 0.5
+
+
+def test_via_aware_and_net_group_length_matching(tmp_path):
+    from app.pcb.parser import TrackSegment, Via
+    from app.pcb.routing.diff_pair import (
+        measure_net_length_mm,
+        optimize_net_group_length_matching,
+    )
+
+    p = tmp_path / "group.kicad_pcb"
+    p.write_text(SYNTHETIC_TWO_PAIR_KICAD_PCB, encoding="utf-8")
+    board = KiCadPCB.load(str(p))
+    board.tracks = [
+        TrackSegment(x1_mm=5.0, y1_mm=5.0, x2_mm=25.0, y2_mm=5.0, width_mm=0.25, layer="F.Cu", net_code=1),
+        TrackSegment(x1_mm=5.0, y1_mm=10.0, x2_mm=20.0, y2_mm=10.0, width_mm=0.25, layer="F.Cu", net_code=2),
+        TrackSegment(x1_mm=5.0, y1_mm=15.0, x2_mm=22.0, y2_mm=15.0, width_mm=0.25, layer="F.Cu", net_code=3),
+    ]
+    board.vias = [
+        Via(x_mm=20.0, y_mm=10.0, size_mm=0.6, drill_mm=0.3, layers=["F.Cu", "B.Cu"], net_code=2),
+    ]
+
+    # Via-aware length: net 2 has 15.0mm track + 1.6mm via barrel = 16.6mm
+    assert abs(measure_net_length_mm(board, 2, board_thickness_mm=1.6) - 16.6) < 1e-4
+
+    tuned, status = optimize_net_group_length_matching(
+        board,
+        net_codes=[1, 2, 3],
+        target_length_mm=20.0,
+        tolerance_mm=0.5,
+        clearance_mm=0.2,
+        board_thickness_mm=1.6,
+    )
+    assert status["within_tolerance"] is True, f"Group tuning failed: {status}"
+    assert status["max_skew_mm"] <= 0.5
