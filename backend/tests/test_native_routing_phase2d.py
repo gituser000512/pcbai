@@ -48,6 +48,17 @@ def test_physically_impossible_narrow_channel_rejected():
         assert all(t.x2_mm <= 5.5 for t in c.tracks)
 
 
+def test_local_fine_escape_preserves_generated_vias():
+    p1 = Pad(pad_id="1", x_mm=5.12, y_mm=10.13, width_mm=0.6, height_mm=0.4, shape="rect", pad_type="smd", layers=["F.Cu", "B.Cu"], net_code=1, net_name="SIG1", drill_mm=0.0, rotation_deg=0.0)
+    b = _make_board([Footprint(reference="U1", value="IC", library_id="IC", x_mm=5.12, y_mm=10.13, layer="F.Cu", rotation_deg=0.0, pads=[p1])])
+    grid = RoutingGrid.from_board(b, res_mm=0.25, clearance_mm=0.2, trace_width_mm=0.25)
+    res = _local_fine_escape(b, grid, p1, net_code=1, pad_layers=["F.Cu", "B.Cu"], max_candidates=8)
+    assert res
+    for candidate in res:
+        if len({track.layer for track in candidate.tracks}) > 1:
+            assert candidate.vias
+
+
 def test_work_budget_fairness_and_determinism():
     p1 = Pad(pad_id="1", x_mm=5.0, y_mm=5.0, width_mm=0.8, height_mm=0.6, shape="rect", pad_type="smd", layers=["F.Cu"], net_code=1, net_name="SIG1", drill_mm=0.0, rotation_deg=0.0)
     p2 = Pad(pad_id="1", x_mm=15.0, y_mm=5.0, width_mm=0.8, height_mm=0.6, shape="rect", pad_type="smd", layers=["F.Cu"], net_code=1, net_name="SIG1", drill_mm=0.0, rotation_deg=0.0)
