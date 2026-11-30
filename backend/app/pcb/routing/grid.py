@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, Any
 
 try:
     from app.pcb.parser import PCBBoard, Pad, TrackSegment, Via
@@ -41,6 +41,25 @@ class RoutingGrid:
         self.trace_width_mm: float = 0.25
         self.clearance_mm: float = 0.2
         self.edge_clearance_mm: float = 0.30
+
+    def occupancy_snapshot(self) -> Dict[str, Any]:
+        """Capture mutable occupancy for a reversible routing transaction.
+
+        This is intentionally limited to occupancy, rather than rebuilding the
+        grid from the whole board.  It preserves overlapping cells and hole
+        reservations exactly, which is important when a rip-up is rejected.
+        """
+        return {
+            "cells": [[col[:] for col in layer] for layer in self.cells],
+            "hole_positions": list(self.hole_positions),
+            "via_hole_blocked": [col[:] for col in self.via_hole_blocked],
+        }
+
+    def restore_occupancy(self, snapshot: Dict[str, Any]) -> None:
+        """Rollback a snapshot produced by :meth:`occupancy_snapshot`."""
+        self.cells = [[col[:] for col in layer] for layer in snapshot["cells"]]
+        self.hole_positions = list(snapshot["hole_positions"])
+        self.via_hole_blocked = [col[:] for col in snapshot["via_hole_blocked"]]
 
     def to_grid(self, x_mm: float, y_mm: float) -> Tuple[int, int]:
         gx = max(0, min(self.nx - 1, int(round((x_mm - self.min_x) / self.res))))
@@ -148,6 +167,31 @@ class RoutingGrid:
                 wy = self.min_y + gy * self.res
                 if dx2 + (wy - cy) ** 2 <= r2:
                     self._set_cell(layer_idx, gx, gy, net_code)
+
+    def release_owned_circle(
+        self,
+        layer_idx: int,
+        cx: float,
+        cy: float,
+        radius: float,
+        owner_nets: Set[int],
+    ) -> None:
+        """Release only cells owned by the supplied nets around an endpoint.
+
+        Endpoint access is needed when routing a coupled centerline through the
+        two pads.  It must never clear keepouts, board edges, or foreign copper;
+        those are represented by ``-1`` or another positive net code.
+        """
+        gx1, gy1 = self.to_grid(cx - radius, cy - radius)
+        gx2, gy2 = self.to_grid(cx + radius, cy + radius)
+        r2 = radius * radius
+        for gx in range(gx1, gx2 + 1):
+            wx = self.min_x + gx * self.res
+            dx2 = (wx - cx) ** 2
+            for gy in range(gy1, gy2 + 1):
+                wy = self.min_y + gy * self.res
+                if dx2 + (wy - cy) ** 2 <= r2 and self.cells[layer_idx][gx][gy] in owner_nets:
+                    self.cells[layer_idx][gx][gy] = 0
 
     def mark_segment(
         self,

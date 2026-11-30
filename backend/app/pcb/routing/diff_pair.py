@@ -16,6 +16,7 @@ except ImportError:
 from .geometry import path_to_tracks_and_vias
 from .grid import RoutingGrid
 from .pathfinder import find_path
+from .validator import validate_board_copper
 
 
 def measure_net_track_length_mm(board: PCBBoard, net_code: int) -> float:
@@ -238,7 +239,11 @@ def _route_coupled_pair_on_grid(
     center_grid = RoutingGrid.from_board(
         board,
         res_mm=0.25,
-        clearance_mm=clearance_mm + half_pitch,
+        # Keep the centerline search conservative for foreign copper, while
+        # allowing the pair's own two endpoint pads to be accessed.  The
+        # generated offset traces and vias are checked against full geometry
+        # immediately after generation.
+        clearance_mm=clearance_mm,
         trace_width_mm=track_width_mm,
     )
 
@@ -250,14 +255,19 @@ def _route_coupled_pair_on_grid(
     s_layers = _pad_layers(p1_p, center_grid.layers)
     e_layers = _pad_layers(p2_p, center_grid.layers)
 
-    # Clear start/end midpoint regions so the centerline can exit/enter the pad pair.
+    # Release only the pair's own pad cells so the centerline can enter/exit.
+    # Foreign copper, keepouts, and boundaries remain blocked in the grid.
     clear_r = max(2.0, half_pitch + max(p1_p.width_mm, p1_p.height_mm) / 2.0 + clearance_mm + 0.5)
     for lyr in s_layers:
         if lyr in center_grid.layer_to_idx:
-            center_grid.mark_circle(center_grid.layer_to_idx[lyr], s_mid_x, s_mid_y, clear_r, 0)
+            center_grid.release_owned_circle(
+                center_grid.layer_to_idx[lyr], s_mid_x, s_mid_y, clear_r, {net_p, net_n}
+            )
     for lyr in e_layers:
         if lyr in center_grid.layer_to_idx:
-            center_grid.mark_circle(center_grid.layer_to_idx[lyr], e_mid_x, e_mid_y, clear_r, 0)
+            center_grid.release_owned_circle(
+                center_grid.layer_to_idx[lyr], e_mid_x, e_mid_y, clear_r, {net_p, net_n}
+            )
 
     path = find_path(
         center_grid,
@@ -267,7 +277,10 @@ def _route_coupled_pair_on_grid(
         e_mid_x,
         e_mid_y,
         e_layers,
-        net_code=999999,
+        # The centerline is temporary geometry; use the free-cell owner so
+        # released pair-pad cells remain passable without admitting foreign
+        # copper or keepouts.
+        net_code=0,
     )
     if not path:
         return False
@@ -427,6 +440,13 @@ def route_differential_pair(
     if max_skew_mm is not None:
         work_board, _ = optimize_length_matching(
             work_board, net_p, net_n, tolerance_mm=max_skew_mm
+        )
+
+    copper_ok, copper_errors = validate_board_copper(work_board, clearance_mm=clearance_mm)
+    if not copper_ok:
+        raise RuntimeError(
+            "Differential-pair route failed full swept-geometry validation: "
+            + "; ".join(copper_errors[:5])
         )
 
     skew_mm = round(

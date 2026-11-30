@@ -202,3 +202,23 @@ def test_via_aware_and_net_group_length_matching(tmp_path):
     )
     assert status["within_tolerance"] is True, f"Group tuning failed: {status}"
     assert status["max_skew_mm"] <= 0.5
+
+
+def test_differential_pair_does_not_clear_foreign_endpoint_obstacle(tmp_path):
+    """Foreign copper near a pair endpoint must block routing and survive rollback."""
+    from app.pcb.parser import TrackSegment
+
+    p = tmp_path / "foreign_obstacle.kicad_pcb"
+    p.write_text(SYNTHETIC_TWO_PAIR_KICAD_PCB, encoding="utf-8")
+    board = KiCadPCB.load(str(p))
+    foreign = TrackSegment(
+        x1_mm=4.0, y1_mm=11.0, x2_mm=8.0, y2_mm=11.0,
+        width_mm=0.25, layer="F.Cu", net_code=3,
+    )
+    board.tracks.append(foreign)
+
+    routed, _ = route_differential_pair(board, 1, 2, 0.25, 0.25, 0.2)
+
+    assert board.tracks == [foreign]
+    assert foreign in routed.tracks
+    assert len(routed.tracks) > 1
