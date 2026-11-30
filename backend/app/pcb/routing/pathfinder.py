@@ -79,7 +79,7 @@ def find_path(
         # the heap.  Do not spend expansion budget exploring superseded routes.
         # This only removes dominated work; occupancy and all physical checks
         # remain unchanged.
-        if queued_g > g_score.get(current, inf):
+        if queued_g > g_score.get(current, math.inf):
             continue
         expansions += 1
         cl, cx, cy = current
