@@ -10,6 +10,14 @@ from app.pcb.parser import PCBParser, TrackSegment, Via
 from app.pcb.routing.validator import validate_route
 
 
+def _empty_board():
+    return PCBParser.from_string(
+        '(kicad_pcb (version 20240108) (generator "test") '
+        '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+        '(net 0 "") (net 1 "N1") (net 2 "N2"))'
+    )
+
+
 def test_rotated_footprint_pad_coordinates_and_angle():
     """KiCad Y-down CCW rotation: +90 deg footprint rotates (dx, dy) by -90 deg."""
     sexp = """(kicad_pcb (version 20240108) (generator "test")
@@ -81,3 +89,25 @@ def test_npth_hole_clearance_rejected():
     ok, err = validate_route(board, [tr], [], net_code=1, clearance_mm=0.2)
     assert not ok
     assert "Hole clearance" in err
+
+
+def test_transaction_rejects_cross_net_new_track_short():
+    board = _empty_board()
+    tracks = [
+        TrackSegment(net_code=1, layer="F.Cu", x1_mm=2.0, y1_mm=2.0, x2_mm=8.0, y2_mm=2.0, width_mm=0.2),
+        TrackSegment(net_code=2, layer="F.Cu", x1_mm=5.0, y1_mm=0.0, x2_mm=5.0, y2_mm=4.0, width_mm=0.2),
+    ]
+    ok, err = validate_route(board, tracks, [], net_code=1, clearance_mm=0.2)
+    assert not ok
+    assert "short circuit" in err.lower() or "clearance" in err.lower()
+
+
+def test_transaction_rejects_new_via_hole_collision():
+    board = _empty_board()
+    vias = [
+        Via(x_mm=5.0, y_mm=5.0, size_mm=0.6, drill_mm=0.3, layers=["F.Cu", "B.Cu"], net_code=1),
+        Via(x_mm=5.1, y_mm=5.0, size_mm=0.6, drill_mm=0.3, layers=["F.Cu", "B.Cu"], net_code=2),
+    ]
+    ok, err = validate_route(board, [], vias, net_code=1, clearance_mm=0.2)
+    assert not ok
+    assert "hole-to-hole" in err.lower() or "clearance" in err.lower()

@@ -138,6 +138,44 @@ def validate_route(
         boundary_poly = box(bb.min_x, bb.min_y, bb.max_x, bb.max_y)
     edge_geoms = edge_cut_geometries(board)
 
+    # A routing transaction may contain several segments/vias which are not
+    # present in board.tracks/board.vias yet.  Validate those candidates
+    # against one another before checking the existing board, otherwise a
+    # transaction can introduce a cross-net short that incremental checks miss.
+    for i, first in enumerate(new_tracks):
+        first_poly = _track_polygon(first)
+        for second in new_tracks[i + 1 :]:
+            if first.layer != second.layer or first.net_code == second.net_code:
+                continue
+            err = _check_clearance(first_poly, _track_polygon(second), clearance_mm, tol,
+                                   f"new track on net {second.net_code}")
+            if err:
+                return False, err
+
+    for i, first in enumerate(new_vias):
+        first_poly = _via_polygon(first)
+        for second in new_vias[i + 1 :]:
+            center_dist = math.hypot(first.x_mm - second.x_mm, first.y_mm - second.y_mm)
+            hole_dist = center_dist - (first.drill_mm / 2.0 + second.drill_mm / 2.0)
+            if hole_dist < hole_to_hole_mm - tol:
+                return False, f"Hole-to-hole clearance violation ({hole_dist:.3f}mm < {hole_to_hole_mm:.3f}mm) between new vias"
+            if first.net_code != second.net_code and (v_layers := _via_layers(first, board_layers)) & _via_layers(second, board_layers):
+                err = _check_clearance(first_poly, _via_polygon(second), clearance_mm, tol,
+                                       f"new via on net {second.net_code}")
+                if err:
+                    return False, err
+
+    for track in new_tracks:
+        track_poly = _track_polygon(track)
+        for via in new_vias:
+            if track.layer not in _via_layers(via, board_layers):
+                continue
+            if track.net_code != via.net_code:
+                err = _check_clearance(track_poly, _via_polygon(via), clearance_mm, tol,
+                                       f"new via on net {via.net_code}")
+                if err:
+                    return False, err
+
     keepout_polys: List[Tuple[Set[str], Polygon]] = []
     for z in board.zones:
         if z.is_keepout and z.outline and len(z.outline) >= 3:
