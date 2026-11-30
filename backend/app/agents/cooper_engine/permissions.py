@@ -18,6 +18,7 @@ READ_ONLY_TOOLS = {
     "search_documents",
     "list_engineering_rules",
     "identify_devices_and_validate",
+    "inspect_schematic",
 }
 
 WRITE_TOOLS = {"route_pcb"}
