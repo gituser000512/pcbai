@@ -501,7 +501,7 @@ def detect_kicad_cli() -> Tuple[Optional[str], Optional[str]]:
     return None, None
 
 
-def run_kicad_cli_drc(kicad_pcb_path: str) -> Dict[str, Any]:
+def run_kicad_cli_drc(kicad_pcb_path: str, timeout_seconds: int = 300) -> Dict[str, Any]:
     """Run official KiCad CLI DRC on a .kicad_pcb file using detected kicad-cli."""
     exe, version = detect_kicad_cli()
     if not exe:
@@ -515,13 +515,23 @@ def run_kicad_cli_drc(kicad_pcb_path: str) -> Dict[str, Any]:
 
     with tempfile.TemporaryDirectory() as tmpdir:
         out_json = Path(tmpdir) / "drc.json"
-        proc = subprocess.run(
-            [exe, "pcb", "drc", "--format", "json", "--output", str(out_json), kicad_pcb_path],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [exe, "pcb", "drc", "--format", "json", "--output", str(out_json), kicad_pcb_path],
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "available": True,
+                "kicad_cli_path": exe,
+                "kicad_version": version,
+                "timed_out": True,
+                "timeout_seconds": timeout_seconds,
+                "error": f"KiCad DRC exceeded timeout ({timeout_seconds}s)",
+            }
         if not out_json.is_file():
             return {
                 "available": True,

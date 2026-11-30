@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import argparse
+import shutil
 import sys
 import tempfile
 import time
@@ -76,6 +77,15 @@ def run_one(name: str, pcb_path: Path, profile_name: str, budget_kwargs: dict, r
         with tempfile.TemporaryDirectory(prefix="pcbai-benchmark-") as temp_dir:
             routed_path = Path(temp_dir) / f"{name}-{profile_name}.kicad_pcb"
             routed_path.write_text(res.output_kicad_pcb, encoding="utf-8")
+            # KiCad resolves board setup rules from adjacent project files.
+            # Keep the routed DRC context identical to the original board;
+            # otherwise kicad-cli silently falls back to default constraints.
+            for context_path in (pro_path, dru_path):
+                if context_path.is_file():
+                    shutil.copy2(
+                        context_path,
+                        routed_path.with_suffix(context_path.suffix),
+                    )
             independent_drc = {
                 "original": run_kicad_cli_drc(str(pcb_path)),
                 "routed": run_kicad_cli_drc(str(routed_path)),

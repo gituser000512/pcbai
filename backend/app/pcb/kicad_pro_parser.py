@@ -76,7 +76,13 @@ def parse_kicad_pro(path: Path) -> KiCadProjectRules:
         min_track_width_mm=_positive_float(rules.get("min_track_width")),
         min_clearance_mm=_positive_float(rules.get("min_clearance")),
         min_via_diameter_mm=_positive_float(rules.get("min_via_diameter")),
-        min_via_drill_mm=_positive_float(rules.get("min_via_drill")),
+        # KiCad applies the through-hole minimum to plated via drills when no
+        # narrower via-specific minimum is configured.  Preserve that
+        # effective constraint instead of exporting sub-minimum drills.
+        min_via_drill_mm=max(
+            _positive_float(rules.get("min_via_drill")) or 0.0,
+            _positive_float(rules.get("min_through_hole_diameter")) or 0.0,
+        ) or None,
         min_edge_clearance_mm=_positive_float(rules.get("min_copper_edge_clearance")),
         net_classes=net_classes,
         net_assignments=net_assignments,
