@@ -66,20 +66,30 @@ def route_board(
     cfg = config or RouteConfig()
     t0 = time.perf_counter()
     deadline = t0 + cfg.max_time_seconds
+    grid_rebuild_count = 0
+    ripup_transaction_count = 0
 
     work_board = copy.deepcopy(board)
     conn_before = analyze_board_connectivity(work_board)
     copper_layers = work_board.copper_layers or ["F.Cu", "B.Cu"]
 
     effective_layers = cfg.allowed_layers if cfg.allowed_layers is not None else (copper_layers or ["F.Cu", "B.Cu"])
+    grid_clearance = cfg.clearance_mm
+    grid_trace_width = cfg.trace_width_mm
+    if cfg.rule_manager is not None:
+        for n_info in conn_before.get("nets", []):
+            nc = cfg.rule_manager.resolve_net_constraints(n_info.get("net_name", ""))
+            grid_trace_width = max(grid_trace_width, float(getattr(nc, "min_track_width_mm", 0.0) or 0.0))
+            grid_clearance = max(grid_clearance, float(getattr(nc, "min_clearance_mm", 0.0) or 0.0))
     grid = RoutingGrid.from_board(
         work_board,
         res_mm=cfg.grid_res_mm,
-        clearance_mm=cfg.clearance_mm,
-        trace_width_mm=cfg.trace_width_mm,
+        clearance_mm=grid_clearance,
+        trace_width_mm=grid_trace_width,
         edge_clearance_mm=cfg.edge_clearance_mm,
         allowed_layers=effective_layers,
     )
+    grid_rebuild_count += 1
 
     attempts: List[RouteAttempt] = []
     generated_tracks: List[TrackSegment] = []
@@ -266,6 +276,8 @@ def route_board(
                 if work_used >= cfg.max_work_budget or time.perf_counter() >= deadline:
                     break
                 ripups_used += 1
+                ripup_transaction_count += 1
+                grid_snapshot = grid.occupancy_snapshot()
                 snap_wb_tr = list(work_board.tracks)
                 snap_wb_via = list(work_board.vias)
                 snap_gen_tr = list(generated_tracks)
@@ -281,11 +293,12 @@ def route_board(
                 grid = RoutingGrid.from_board(
                     work_board,
                     res_mm=cfg.grid_res_mm,
-                    clearance_mm=cfg.clearance_mm,
-                    trace_width_mm=cfg.trace_width_mm,
+                    clearance_mm=grid_clearance,
+                    trace_width_mm=grid_trace_width,
                     edge_clearance_mm=cfg.edge_clearance_mm,
                     allowed_layers=effective_layers,
                 )
+                grid_rebuild_count += 1
                 rip_stats: Dict[str, int] = {}
                 rem = max(1, cfg.max_work_budget - work_used)
                 path = find_path(
@@ -299,14 +312,7 @@ def route_board(
                     work_board.vias = snap_wb_via
                     generated_tracks = snap_gen_tr
                     generated_vias = snap_gen_via
-                    grid = RoutingGrid.from_board(
-                        work_board,
-                        res_mm=cfg.grid_res_mm,
-                        clearance_mm=cfg.clearance_mm,
-                        trace_width_mm=cfg.trace_width_mm,
-                        edge_clearance_mm=cfg.edge_clearance_mm,
-                        allowed_layers=effective_layers,
-                    )
+                    grid.restore_occupancy(grid_snapshot)
                 else:
                     committed_nets.discard(best_rip_net)
                     current_conn = refresh_net_connectivity(work_board, current_conn, best_rip_net)
@@ -553,4 +559,6 @@ def route_board(
         termination_reason=termination_reason,
         net_order_log=net_order_log,
         output_kicad_pcb=output_pcb,
+        grid_rebuild_count=grid_rebuild_count,
+        ripup_transaction_count=ripup_transaction_count,
     )

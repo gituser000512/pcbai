@@ -206,6 +206,24 @@ class BoardSetupConfig(BaseModel):
         cl, cl_src = _pick(("clearance_mm", "clearance"), "clearance_mm", "clearance_mm", "min_clearance_mm", "clearance_mm")
         vd, vd_src = _pick(("via_diameter_mm", "via_dia"), "via_dia_mm", "via_diameter_mm", "min_via_diameter_mm", "via_diameter_mm")
         vdr, vdr_src = _pick(("via_drill_mm", "via_drill"), "via_drill_mm", "via_drill_mm", "min_via_drill_mm", "via_drill_mm")
+        # Net-class defaults are not permission to violate board/project
+        # minimums.  KiCad evaluates the effective minimum after merging these
+        # contexts, so make the exported geometry obey the strictest value.
+        for value_name, value in (
+            ("track_width_mm", project_min_rules.get("track_width_mm")),
+            ("clearance_mm", project_min_rules.get("clearance_mm")),
+            ("via_diameter_mm", project_min_rules.get("via_diameter_mm")),
+            ("via_drill_mm", project_min_rules.get("via_drill_mm")),
+        ):
+            if value is not None and value > 0:
+                if value_name == "track_width_mm":
+                    tw, tw_src = max(tw, value), "kicad_pro" if value > tw else tw_src
+                elif value_name == "clearance_mm":
+                    cl, cl_src = max(cl, value), "kicad_pro" if value > cl else cl_src
+                elif value_name == "via_diameter_mm":
+                    vd, vd_src = max(vd, value), "kicad_pro" if value > vd else vd_src
+                else:
+                    vdr, vdr_src = max(vdr, value), "kicad_pro" if value > vdr else vdr_src
         if vdr >= vd:
             vd = max(vd, vdr + 0.2)
             vd_src = "default"

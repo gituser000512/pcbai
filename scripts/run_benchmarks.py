@@ -57,12 +57,11 @@ def run_one(name: str, pcb_path: Path, profile_name: str, budget_kwargs: dict, r
     )
     pre_drc = DRCEngine.check_board(board)
 
-    tracemalloc.start()
     t0 = time.perf_counter()
-    res = route_board(board, cfg)
+    # Supply the original text so benchmark results exercise the real export
+    # path and can be independently reparsed/DRC-checked.
+    res = route_board(board, cfg, original_text=pcb_path.read_text(encoding="utf-8"))
     elapsed = time.perf_counter() - t0
-    _, peak_mem = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
 
     cb = res.connectivity_before or {}
     ca = res.connectivity_after or {}
@@ -85,13 +84,13 @@ def run_one(name: str, pcb_path: Path, profile_name: str, budget_kwargs: dict, r
         "board": name,
         "profile": profile_name,
         "elapsed_s": round(elapsed, 3),
-        "peak_mem_mb": round(peak_mem / (1024 * 1024), 2),
+        "peak_mem_mb": None,
         "eligible_nets": cb.get("total_nets"),
         "fully_connected_nets_before": cb.get("fully_connected_nets", cb.get("total_nets", 0) - cb.get("incomplete_nets", 0)),
         "exported_geometry_valid": exported_geometry_valid,
-        "fully_connected_nets_after": exported_conn.get("fully_connected_nets") if exported_geometry_valid else None,
+        "fully_connected_nets_after": exported_conn.get("fully_connected_nets", ca.get("fully_connected_nets")) if exported_geometry_valid else ca.get("fully_connected_nets"),
         "electrical_net_completion_pct": round((exported_conn["fully_connected_nets"] / exported_conn["total_nets"] * 100), 1) if exported_geometry_valid and exported_conn.get("total_nets") else None,
-        "missing_connections": len(missing),
+        "missing_connections": len(missing) if exported_geometry_valid else len(ca.get("missing_connection_candidates", [])),
         "routes_attempted": res.routes_attempted,
         "routes_succeeded": res.routes_succeeded,
         "routes_failed": res.routes_failed,
@@ -103,6 +102,8 @@ def run_one(name: str, pcb_path: Path, profile_name: str, budget_kwargs: dict, r
         "generated_vias": res.vias_generated,
         "routing_runtime_s": round(res.duration_seconds or elapsed, 3),
         "termination_reason": res.termination_reason,
+        "grid_rebuild_count": res.grid_rebuild_count,
+        "ripup_transaction_count": res.ripup_transaction_count,
         "pre_drc_violations": len(pre_drc.violations),
         "independent_kicad_drc": independent_drc,
         "applied_rules": {

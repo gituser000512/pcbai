@@ -72,3 +72,5 @@ class RouteResult:
     termination_reason: str = "completed"
     net_order_log: List[Dict[str, Any]] = field(default_factory=list)
     output_kicad_pcb: Optional[str] = None
+    grid_rebuild_count: int = 0
+    ripup_transaction_count: int = 0
