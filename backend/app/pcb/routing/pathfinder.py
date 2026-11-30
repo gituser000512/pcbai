@@ -56,7 +56,7 @@ def find_path(
         return (dx + dy) + (1.4142 - 2.0) * min(dx, dy)
 
     # State: (layer_idx, gx, gy), tie-broken deterministically
-    open_heap: List[Tuple[float, int, Tuple[int, int, int], Optional[Tuple[int, int]]]] = []
+    open_heap: List[Tuple[float, int, Tuple[int, int, int], float, Optional[Tuple[int, int]]]] = []
     g_score: Dict[Tuple[int, int, int], float] = {}
     came_from: Dict[Tuple[int, int, int], Tuple[int, int, int]] = {}
     counter = 0
@@ -64,7 +64,7 @@ def find_path(
     for li in s_indices:
         st = (li, sx, sy)
         g_score[st] = 0.0
-        heapq.heappush(open_heap, (heuristic(sx, sy), counter, st, None))
+        heapq.heappush(open_heap, (heuristic(sx, sy), counter, st, 0.0, None))
         counter += 1
 
     cells = grid.cells
@@ -74,7 +74,13 @@ def find_path(
     while open_heap and expansions < max_expansions:
         if deadline is not None and (expansions & 1023) == 0 and time.perf_counter() > deadline:
             break
-        _, _, current, prev_dir = heapq.heappop(open_heap)
+        _, _, current, queued_g, prev_dir = heapq.heappop(open_heap)
+        # A state can be queued more than once before its best score reaches
+        # the heap.  Do not spend expansion budget exploring superseded routes.
+        # This only removes dominated work; occupancy and all physical checks
+        # remain unchanged.
+        if queued_g > g_score.get(current, inf):
+            continue
         expansions += 1
         cl, cx, cy = current
 
@@ -112,7 +118,7 @@ def find_path(
                 g_score[nxt] = tentative_g
                 came_from[nxt] = current
                 f = tentative_g + heuristic(nx, ny)
-                heapq.heappush(open_heap, (f, counter, nxt, (dx, dy)))
+                heapq.heappush(open_heap, (f, counter, nxt, tentative_g, (dx, dy)))
                 counter += 1
 
         # Layer transitions (vias)
@@ -127,7 +133,7 @@ def find_path(
                 g_score[nxt] = tentative_g
                 came_from[nxt] = current
                 f = tentative_g + heuristic(cx, cy)
-                heapq.heappush(open_heap, (f, counter, nxt, None))
+                heapq.heappush(open_heap, (f, counter, nxt, tentative_g, None))
                 counter += 1
 
     if stats is not None:
