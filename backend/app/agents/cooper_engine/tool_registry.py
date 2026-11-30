@@ -99,4 +99,9 @@ COOPER_TOOLS: List[AITool] = [
         description="Run generic multi-vendor device profile identification and Level 4 validation (returns PASS/FAIL/WARNING/NOT_EVALUATED).",
         parameters={"type": "object", "properties": {}, "required": []},
     ),
+    AITool(
+        name="inspect_schematic",
+        description="Inspect companion .kicad_sch schematic and correlate symbols and nets to the PCB.",
+        parameters={"type": "object", "properties": {}, "required": []},
+    ),
 ]

@@ -61,3 +61,24 @@ def test_inspect_schematic_with_sch_file(tmp_path: Path, monkeypatch) -> None:
 def test_inspect_schematic_registered_in_tool_definitions() -> None:
     names = [tool["name"] for tool in CooperAgent.TOOL_DEFINITIONS]
     assert "inspect_schematic" in names
+
+
+def test_cooper_engine_inspect_schematic(tmp_path: Path, monkeypatch) -> None:
+    from backend.app.agents.cooper_engine import tool_executor
+    from backend.app.agents.cooper_engine.permissions import READ_ONLY_TOOLS
+    from backend.app.agents.cooper_engine.tool_registry import COOPER_TOOLS
+
+    assert "inspect_schematic" in READ_ONLY_TOOLS
+    assert any(t.name == "inspect_schematic" for t in COOPER_TOOLS)
+
+    board_path = tmp_path / "engine_sch.kicad_pcb"
+    sch_path = tmp_path / "engine_sch.kicad_sch"
+    board_path.write_text(MINIMAL_KICAD_PCB, encoding="utf-8")
+    sch_path.write_text(MINIMAL_KICAD_SCH, encoding="utf-8")
+
+    monkeypatch.setattr(tool_executor.StorageService, "get_board_path", staticmethod(lambda _bid: board_path))
+
+    result = tool_executor.execute_tool("inspect_schematic", {}, board_id="engine_sch")
+    assert result["available"] is True
+    assert result["board_id"] == "engine_sch"
+    assert "R1" in result["correlation"]["matched_references"]

@@ -248,4 +248,27 @@ def execute_tool(
             "findings": findings,
         }
 
+    if tool_name == "inspect_schematic":
+        try:
+            from app.pcb.kicad_sch_parser import correlate_schematic_to_pcb, parse_kicad_sch
+        except ImportError:
+            from backend.app.pcb.kicad_sch_parser import correlate_schematic_to_pcb, parse_kicad_sch
+
+        board, board_path, _ = _load_board(board_id, solution_id)
+        sch_path = board_path.with_suffix(".kicad_sch")
+        if not sch_path.is_file():
+            return {
+                "available": False,
+                "board_id": board_id,
+                "message": "No .kicad_sch file found alongside board.",
+            }
+        sch_data = parse_kicad_sch(sch_path.read_text(encoding="utf-8", errors="replace"))
+        correlation = correlate_schematic_to_pcb(sch_data, board)
+        return {
+            "available": True,
+            "board_id": board_id,
+            "schematic": sch_data,
+            "correlation": correlation,
+        }
+
     raise ValueError(f"Unknown tool '{tool_name}'.")
