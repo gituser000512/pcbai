@@ -31,7 +31,7 @@ def test_usb2speakon_rules_from_kicad_pro():
     # The project requests a 0.15 mm drill, but KiCad's effective minimum
     # through-hole diameter is 0.30 mm; routing must preserve annular copper.
     assert cfg.via_diameter_mm == pytest.approx(0.5, abs=1e-4)
-    assert cfg.via_drill_mm == pytest.approx(0.15, abs=1e-4)
+    assert cfg.via_drill_mm == pytest.approx(0.3, abs=1e-4)
     assert cfg.edge_clearance_mm == pytest.approx(0.30, abs=1e-4)
 
 
