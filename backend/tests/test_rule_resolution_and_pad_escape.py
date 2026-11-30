@@ -28,7 +28,9 @@ def test_usb2speakon_rules_from_kicad_pro():
     cfg = _load_setup("RainbowLabsDE__USB2Speakon__USB2Speakon_PCB")
     assert cfg.clearance_mm == pytest.approx(0.0889, abs=1e-4)
     assert cfg.track_width_mm == pytest.approx(0.0889, abs=1e-4)
-    assert cfg.via_diameter_mm == pytest.approx(0.25, abs=1e-4)
+    # The project requests a 0.15 mm drill, but KiCad's effective minimum
+    # through-hole diameter is 0.30 mm; routing must preserve annular copper.
+    assert cfg.via_diameter_mm == pytest.approx(0.5, abs=1e-4)
     assert cfg.via_drill_mm == pytest.approx(0.15, abs=1e-4)
     assert cfg.edge_clearance_mm == pytest.approx(0.30, abs=1e-4)
 
