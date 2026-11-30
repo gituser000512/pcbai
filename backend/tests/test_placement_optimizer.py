@@ -60,3 +60,37 @@ def test_placement_analyzer_detects_same_layer_overlap_and_hpwl(tmp_path: Path) 
     assert {overlap["comp1"], overlap["comp2"]} == {"R1", "R2"}
     assert overlap["layer"] == "F.Cu"
     assert report.congestion_score > 0.0
+
+
+def test_placement_alternatives_locked_and_decoupling(tmp_path):
+    from app.pcb.parser import KiCadPCB
+    from app.placement.optimizer import (
+        PlacementConstraints,
+        apply_placement_alternative,
+        compare_placement_alternatives,
+        generate_placement_alternatives,
+    )
+    from tests.test_diff_pair_and_length import SYNTHETIC_TWO_PAIR_KICAD_PCB
+
+    p = tmp_path / "place.kicad_pcb"
+    p.write_text(SYNTHETIC_TWO_PAIR_KICAD_PCB, encoding="utf-8")
+    board = KiCadPCB.load(str(p))
+
+    j1_orig = next(fp for fp in board.footprints if fp.reference == "J1")
+    orig_pos = (j1_orig.x_mm, j1_orig.y_mm)
+
+    cfg = PlacementConstraints(
+        locked_refs={"J1"},
+        decoupling_pairs=[("U1", "J1")],
+        max_decoupling_dist_mm=10.0,
+    )
+    alts = generate_placement_alternatives(board, constraints=cfg, num_alternatives=3)
+    assert len(alts) == 3
+
+    table = compare_placement_alternatives(alts)
+    assert table[0]["rank"] == 1
+
+    applied, report = apply_placement_alternative(board, alts[0], constraints=cfg)
+    j1_after = next(fp for fp in applied.footprints if fp.reference == "J1")
+    assert (j1_after.x_mm, j1_after.y_mm) == orig_pos
+    assert report["applied_id"] == alts[0].alternative_id
