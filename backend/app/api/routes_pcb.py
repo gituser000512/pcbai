@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import os
 from fastapi import Form
@@ -62,6 +62,14 @@ class RouteRequest(BaseModel):
     max_passes: int = 10
     threads: int = 4
     strategy: str = "Greedy"  # Greedy, Global, Hybrid
+    # Native-router controls exposed by the advanced routing engine.
+    selected_net_ids: Optional[List[int]] = None
+    allowed_layers: Optional[List[str]] = None
+    protected_net_names: Optional[List[str]] = None
+    region: Optional[Tuple[float, float, float, float]] = None
+    dry_run: bool = False
+    max_time_seconds: float = 120.0
+    max_routes: int = 200
 
 
 @router.post("/pcb/upload")
@@ -517,14 +525,24 @@ async def route_pcb(board_id: str, req: RouteRequest = RouteRequest()):
         text = board_path.read_text(encoding="utf-8", errors="replace")
         board = PCBParser.from_string(text, filename=board_path.name)
         setup_cfg.apply_to_board(board)
+        selected_net_ids = getattr(req, "selected_net_ids", None)
+        if req.region is not None and selected_net_ids is None:
+            xmin, ymin, xmax, ymax = req.region
+            selected_net_ids = sorted({
+                pad.net_code
+                for fp in board.footprints
+                for pad in fp.pads
+                if pad.net_code > 0 and xmin <= pad.x_mm <= xmax and ymin <= pad.y_mm <= ymax
+            })
         cfg = RouteConfig(
             trace_width_mm=setup_cfg.track_width_mm,
             via_size_mm=setup_cfg.via_diameter_mm,
             via_drill_mm=setup_cfg.via_drill_mm,
             clearance_mm=setup_cfg.clearance_mm,
             edge_clearance_mm=setup_cfg.edge_clearance_mm,
-            selected_net_ids=getattr(req, "selected_net_ids", None),
+            selected_net_ids=selected_net_ids,
             allowed_layers=getattr(req, "allowed_layers", None) or setup_cfg.allowed_layers,
+            protected_net_names=getattr(req, "protected_net_names", None),
             dry_run=getattr(req, "dry_run", False),
             max_time_seconds=getattr(req, "max_time_seconds", 120.0),
             max_routes=getattr(req, "max_routes", 200),
