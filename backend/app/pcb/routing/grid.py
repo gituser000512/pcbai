@@ -146,7 +146,10 @@ class RoutingGrid:
             wx = self.min_x + gx * self.res
             for gy in range(gy1, gy2 + 1):
                 wy = self.min_y + gy * self.res
-                if poly.contains(Point(wx, wy)):
+                # Keepout boundaries are forbidden too.  ``contains`` excludes
+                # boundary points, which could leave an exactly-aligned grid
+                # cell routable and allow generated copper onto the boundary.
+                if poly.covers(Point(wx, wy)):
                     self._set_cell(layer_idx, gx, gy, net_code)
 
     def mark_circle(

@@ -1,6 +1,16 @@
 from backend.app.pcb.routing.grid import RoutingGrid
 
 
+def test_polygon_marks_boundary_cells_as_blocked():
+    grid = RoutingGrid(0, 0, 10, 10, res_mm=1.0, layers=["F.Cu"])
+    grid.mark_polygon(0, [(2, 2), (4, 2), (4, 4), (2, 4)], -1)
+
+    # The cell centers at these coordinates lie on the keepout boundary and
+    # must not remain routable.
+    assert grid.cells[0][2][3] == -1
+    assert grid.cells[0][3][2] == -1
+
+
 def test_occupancy_snapshot_restore_preserves_overlapping_cells_and_holes():
     grid = RoutingGrid(0, 0, 10, 10, res_mm=1.0, layers=["F.Cu", "B.Cu"])
     grid.mark_segment(0, 2, 2, 6, 2, 0.4, 1)
