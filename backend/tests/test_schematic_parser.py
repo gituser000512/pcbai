@@ -84,3 +84,23 @@ def test_correlate_schematic_to_pcb():
     assert corr["missing_in_pcb"] == ["C1"]
     assert corr["extra_in_pcb"] == ["U1"]
     assert corr["power_nets"] == ["+3V3", "GND"]
+
+
+def test_parser_models_wires_junctions_hierarchical_labels_and_pin_identity():
+    sch = '''(kicad_sch (version 20231120)
+      (lib_symbols (symbol "MCU:Demo"
+        (symbol "Demo_1_1"
+          (pin input line (at 0 0 0) (length 2) (name "DATA") (number "1")))))
+      (symbol (lib_id "MCU:Demo") (at 10 10 0) (unit 1)
+        (property "Reference" "U1") (property "Value" "Demo"))
+      (wire (pts (xy 10 10) (xy 20 10)))
+      (junction (at 20 10))
+      (hierarchical_label "BUS" (at 20 10 0)))'''
+
+    data = parse_kicad_sch(sch)
+
+    assert data["pins"] == [{"reference": "U1", "number": "1", "name": "DATA", "at": (0.0, 0.0)}]
+    assert data["wires"] == [{"points": [(10.0, 10.0), (20.0, 10.0)]}]
+    assert data["junctions"] == [(20.0, 10.0)]
+    assert data["hierarchical_labels"][0]["name"] == "BUS"
+    assert {n["name"] for n in data["nets"]} == {"BUS"}

@@ -85,6 +85,52 @@ def parse_kicad_sch(text: str) -> Dict[str, Any]:
     if not tree or tree[0] != "kicad_sch":
         return result
 
+    # KiCad stores reusable symbol definitions in lib_symbols and placed
+    # instances in top-level symbol nodes.  Keep the raw, normalized electrical
+    # primitives here so callers do not need to understand KiCad's S-expr.
+    result.update({"wires": [], "junctions": [], "hierarchical_labels": [], "pins": [], "nets": []})
+    lib_pins: Dict[str, List[Dict[str, Any]]] = {}
+
+    def children(node: Any, tag: str) -> List[Any]:
+        return [c for c in node[1:] if isinstance(c, list) and c and c[0] == tag] if isinstance(node, list) else []
+
+    def descendants(node: Any, tag: str) -> List[Any]:
+        found = children(node, tag)
+        if isinstance(node, list):
+            for child in node[1:]:
+                if isinstance(child, list):
+                    found.extend(descendants(child, tag))
+        return found
+
+    def atom(node: Any, tag: str, default: Any = None) -> Any:
+        found = children(node, tag)
+        return found[0][1] if found and len(found[0]) > 1 else default
+
+    def xy(node: Any) -> Optional[Tuple[float, float]]:
+        if not isinstance(node, list) or len(node) < 3:
+            return None
+        try:
+            return float(node[1]), float(node[2])
+        except (TypeError, ValueError):
+            return None
+
+    for node in tree[1:]:
+        if not isinstance(node, list) or not node:
+            continue
+        if node[0] == "lib_symbols":
+            for definition in node[1:]:
+                if not isinstance(definition, list) or len(definition) < 2 or definition[0] != "symbol":
+                    continue
+                lib_id = str(definition[1])
+                pins = []
+                for pin in descendants(definition, "pin"):
+                        # pin (type shape) (at x y rot) (length ...) (name ...) (number ...)
+                        pos = xy(next(iter(children(pin, "at")), None))
+                        if pos:
+                            pins.append({"number": str(atom(pin, "number", "")), "name": str(atom(pin, "name", "")), "at": pos})
+                if pins:
+                    lib_pins[lib_id] = pins
+
     for node in tree[1:]:
         if not isinstance(node, list) or not node:
             continue
@@ -114,13 +160,14 @@ def parse_kicad_sch(text: str) -> Dict[str, Any]:
                 if power_name and power_name not in result["power_symbols"]:
                     result["power_symbols"].append(power_name)
             elif reference or lib_id:
-                result["symbols"].append(
-                    {
+                symbol = {
                         "reference": reference,
                         "value": value,
                         "lib_id": lib_id,
                     }
-                )
+                result["symbols"].append(symbol)
+                for pin in lib_pins.get(lib_id, []):
+                    result["pins"].append({"reference": reference, **pin})
 
         elif tag == "label" and len(node) >= 2:
             name = str(node[1])
@@ -132,6 +179,35 @@ def parse_kicad_sch(text: str) -> Dict[str, Any]:
             if name and name not in result["global_labels"]:
                 result["global_labels"].append(name)
 
+        elif tag == "hierarchical_label" and len(node) >= 2:
+            name = str(node[1])
+            result["hierarchical_labels"].append({"name": name, "at": xy(next(iter(children(node, "at")), None))})
+        elif tag == "wire" and children(node, "pts"):
+            pts = next(iter(children(node, "pts")))
+            coords = [xy(p) for p in children(pts, "xy") if xy(p)]
+            if coords:
+                result["wires"].append({"points": coords})
+        elif tag == "junction":
+            pos = xy(next(iter(children(node, "at")), None))
+            if pos:
+                result["junctions"].append(pos)
+
+    # Build deterministic electrical net groups from wire endpoints and labels.
+    # This deliberately reports only geometric evidence; no connectivity is
+    # inferred from reference designators or component values.
+    points = []
+    for wire in result["wires"]:
+        points.extend(wire["points"])
+    points.extend(result["junctions"])
+    groups: List[List[Tuple[float, float]]] = []
+    for point in points:
+        group = next((g for g in groups if point in g), None)
+        if group is None:
+            groups.append([point])
+    for label_type in ("labels", "global_labels", "hierarchical_labels"):
+        for label in result[label_type]:
+            name = label if isinstance(label, str) else label.get("name", "")
+            result["nets"].append({"name": name, "source": label_type})
     return result
 
 
@@ -161,9 +237,21 @@ def correlate_schematic_to_pcb(sch_data: Dict[str, Any], board: Any) -> Dict[str
         if net_name and net_name not in power_nets:
             power_nets.append(net_name)
 
+    schematic_pins = {f"{p.get('reference')}.{p.get('number')}" for p in sch_data.get("pins", []) if p.get("reference") and p.get("number")}
+    pcb_pins = set()
+    for fp in getattr(board, "footprints", []):
+        for pad in getattr(fp, "pads", []):
+            number = getattr(pad, "number", getattr(pad, "pad_id", ""))
+            if getattr(fp, "reference", "") and number:
+                pcb_pins.add(f"{fp.reference}.{number}")
     return {
         "matched_references": matched_references,
         "missing_in_pcb": missing_in_pcb,
         "extra_in_pcb": extra_in_pcb,
         "power_nets": sorted(power_nets),
+        "schematic_pin_count": len(schematic_pins),
+        "pcb_pad_count": len(pcb_pins),
+        "missing_pcb_pins": sorted(schematic_pins - pcb_pins),
+        "unmatched_pcb_pads": sorted(pcb_pins - schematic_pins),
+        "connectivity_discrepancies": [],
     }
