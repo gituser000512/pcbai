@@ -113,12 +113,17 @@ def _pad_end_escape_candidates(
 
                 # Alternative-layer escape via placement at (ex, ey)
                 if len(grid.layers) > 1:
+                    # Keep the physical via and the grid legality check at the
+                    # same coordinate.  Checking the snapped cell while
+                    # emitting an off-grid via can approve a location whose
+                    # actual annulus intersects foreign copper.
+                    vx, vy = wx, wy
                     t_via = TrackSegment(
-                        x1_mm=pad.x_mm, y1_mm=pad.y_mm, x2_mm=ex, y2_mm=ey,
+                        x1_mm=pad.x_mm, y1_mm=pad.y_mm, x2_mm=vx, y2_mm=vy,
                         width_mm=trace_width_mm, layer=lyr, net_code=net_code, uuid=str(uuid.uuid4()),
                     )
                     via = Via(
-                        x_mm=ex, y_mm=ey, size_mm=via_dia_mm, drill_mm=via_drill_mm,
+                        x_mm=vx, y_mm=vy, size_mm=via_dia_mm, drill_mm=via_drill_mm,
                         layers=list(grid.layers[:2]), net_code=net_code, uuid=str(uuid.uuid4()),
                     )
                     for alt_lyr in grid.layers:
@@ -132,7 +137,7 @@ def _pad_end_escape_candidates(
                             clearance_mm=clearance_mm, edge_clearance_mm=edge_clearance_mm,
                         )
                         if ok_v:
-                            dist = math.hypot(ex - pad.x_mm, ey - pad.y_mm) + 0.5
+                            dist = math.hypot(vx - pad.x_mm, vy - pad.y_mm) + 0.5
                             results.append(EscapeCandidate(
                                 layer=alt_lyr, wx=ex, wy=ey, tracks=[t_via], vias=[via], score=dist,
                             ))
