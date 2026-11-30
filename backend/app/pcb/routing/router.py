@@ -234,7 +234,7 @@ def route_board(
             net_code=net_id,
             via_cost=cfg.via_cost,
             turn_cost=cfg.turn_cost,
-            max_expansions=min(25000, remaining_budget),
+            max_expansions=min(100000, remaining_budget),
             stats=path_stats,
             deadline=deadline,
             history_cost=history_cost,
@@ -246,18 +246,25 @@ def route_board(
         if not path and cfg.enable_ripup and ripups_used < cfg.max_ripups and committed_nets and not cfg.dry_run and work_used < cfg.max_work_budget:
             mx = (p1.x_mm + p2.x_mm) / 2.0
             my = (p1.y_mm + p2.y_mm) / 2.0
-            best_rip_net = None
-            best_dist = float("inf")
+            net_min_dist: Dict[int, float] = {}
             for tr in generated_tracks:
                 if tr.net_code in committed_nets and tr.net_code != net_id:
                     d = min(
-                        ((tr.x1_mm - mx) ** 2 + (tr.y1_mm - my) ** 2),
-                        ((tr.x2_mm - mx) ** 2 + (tr.y2_mm - my) ** 2),
+                        (tr.x1_mm - mx) ** 2 + (tr.y1_mm - my) ** 2,
+                        (tr.x2_mm - mx) ** 2 + (tr.y2_mm - my) ** 2,
+                        (tr.x1_mm - p1.x_mm) ** 2 + (tr.y1_mm - p1.y_mm) ** 2,
+                        (tr.x2_mm - p1.x_mm) ** 2 + (tr.y2_mm - p1.y_mm) ** 2,
+                        (tr.x1_mm - p2.x_mm) ** 2 + (tr.y1_mm - p2.y_mm) ** 2,
+                        (tr.x2_mm - p2.x_mm) ** 2 + (tr.y2_mm - p2.y_mm) ** 2,
                     )
-                    if d < best_dist:
-                        best_dist = d
-                        best_rip_net = tr.net_code
-            if best_rip_net is not None:
+                    prev = net_min_dist.get(tr.net_code)
+                    if prev is None or d < prev:
+                        net_min_dist[tr.net_code] = d
+            rip_candidates = [nc for nc, _ in sorted(net_min_dist.items(), key=lambda kv: kv[1])]
+            max_tries = min(3, cfg.max_ripups - ripups_used, len(rip_candidates))
+            for best_rip_net in rip_candidates[:max_tries]:
+                if work_used >= cfg.max_work_budget or time.perf_counter() >= deadline:
+                    break
                 ripups_used += 1
                 snap_wb_tr = list(work_board.tracks)
                 snap_wb_via = list(work_board.vias)
@@ -302,6 +309,8 @@ def route_board(
                     )
                 else:
                     committed_nets.discard(best_rip_net)
+                    current_conn = refresh_net_connectivity(work_board, current_conn, best_rip_net)
+                    break
 
         if not path:
             routes_failed += 1
@@ -489,6 +498,7 @@ def route_board(
         cleaned_vias = remove_redundant_vias(generated_vias, generated_tracks, work_board)
         cleaned_tracks = merge_collinear_tracks(generated_tracks, work_board, cleaned_vias)
         if len(cleaned_tracks) != len(generated_tracks) or len(cleaned_vias) != len(generated_vias):
+            pre_cleanup_incomplete = int(analyze_board_connectivity(work_board).get("incomplete_nets", 0))
             base_board = copy.deepcopy(board)
             cleanup_ok = True
             for nc in sorted({t.net_code for t in cleaned_tracks} | {v.net_code for v in cleaned_vias}):
@@ -500,6 +510,10 @@ def route_board(
                     break
                 base_board.tracks.extend(nt)
                 base_board.vias.extend(nv)
+            if cleanup_ok:
+                post_cleanup_incomplete = int(analyze_board_connectivity(base_board).get("incomplete_nets", 0))
+                if post_cleanup_incomplete > pre_cleanup_incomplete:
+                    cleanup_ok = False
             if cleanup_ok:
                 generated_tracks = cleaned_tracks
                 generated_vias = cleaned_vias
