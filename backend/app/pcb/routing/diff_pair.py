@@ -6,8 +6,10 @@ import math
 from typing import Any, Dict, List, Tuple
 
 try:
+    from app.pcb.layer_span import via_copper_layers
     from app.pcb.parser import PCBBoard, Pad
 except ImportError:
+    from backend.app.pcb.layer_span import via_copper_layers
     from backend.app.pcb.parser import PCBBoard, Pad
 
 from .geometry import path_to_tracks_and_vias
@@ -115,9 +117,8 @@ def _route_net_on_grid(
                         net_code,
                     )
             for via in vias:
-                is_through = "*.Cu" in via.layers or len(via.layers) == 2
-                for lyr in grid.layers:
-                    if is_through or lyr in via.layers:
+                for lyr in via_copper_layers(via.layers, grid.layers):
+                    if lyr in grid.layer_to_idx:
                         li = grid.layer_to_idx[lyr]
                         grid.mark_circle(
                             li,
@@ -178,73 +179,76 @@ def optimize_length_matching(
     net_a: int,
     net_b: int,
     tolerance_mm: float = 0.5,
+    max_jogs: int = 10,
 ) -> Tuple[PCBBoard, Dict[str, Any]]:
-    """Add a bounded meander jog on the shorter net's longest straight segment if skew > tolerance_mm."""
+    """Add bounded meander jogs on the shorter net's longest straight segments if skew > tolerance_mm."""
     work_board = copy.deepcopy(board)
-    status = check_length_matching(work_board, net_a, net_b, tolerance_mm=tolerance_mm)
-    if status["within_tolerance"]:
-        return work_board, status
+    for _ in range(max_jogs):
+        status = check_length_matching(work_board, net_a, net_b, tolerance_mm=tolerance_mm)
+        if status["within_tolerance"]:
+            return work_board, status
 
-    shorter_net = net_a if status["length_a_mm"] < status["length_b_mm"] else net_b
-    needed_mm = status["skew_mm"]
+        shorter_net = net_a if status["length_a_mm"] < status["length_b_mm"] else net_b
+        needed_mm = status["skew_mm"]
 
-    best_idx = -1
-    best_len = 0.0
-    for idx, tr in enumerate(work_board.tracks):
-        if tr.net_code == shorter_net:
-            seg_len = math.hypot(tr.x2_mm - tr.x1_mm, tr.y2_mm - tr.y1_mm)
-            if seg_len > best_len:
-                best_len = seg_len
-                best_idx = idx
+        best_idx = -1
+        best_len = 0.0
+        for idx, tr in enumerate(work_board.tracks):
+            if tr.net_code == shorter_net:
+                seg_len = math.hypot(tr.x2_mm - tr.x1_mm, tr.y2_mm - tr.y1_mm)
+                if seg_len > best_len:
+                    best_len = seg_len
+                    best_idx = idx
 
-    if best_idx == -1 or best_len <= 0.4:
-        return work_board, status
+        if best_idx == -1 or best_len <= 0.4:
+            return work_board, status
 
-    tr = work_board.tracks[best_idx]
-    ux = (tr.x2_mm - tr.x1_mm) / best_len
-    uy = (tr.y2_mm - tr.y1_mm) / best_len
-    nx, ny = -uy, ux
+        tr = work_board.tracks[best_idx]
+        ux = (tr.x2_mm - tr.x1_mm) / best_len
+        uy = (tr.y2_mm - tr.y1_mm) / best_len
+        nx, ny = -uy, ux
 
-    margin = min(0.5, best_len * 0.15)
-    usable = best_len - 2.0 * margin
-    if usable <= 0.1:
-        return work_board, status
+        margin = min(0.5, best_len * 0.15)
+        usable = best_len - 2.0 * margin
+        if usable <= 0.1:
+            return work_board, status
 
-    w = min(1.0, usable * 0.5)
-    h = min(needed_mm / 2.0, 2.0)
+        w = min(1.0, usable * 0.5)
+        h = min(needed_mm / 2.0, 2.0)
 
-    mx = (tr.x1_mm + tr.x2_mm) / 2.0
-    my = (tr.y1_mm + tr.y2_mm) / 2.0
+        mx = (tr.x1_mm + tr.x2_mm) / 2.0
+        my = (tr.y1_mm + tr.y2_mm) / 2.0
 
-    def _min_other_dist(sign: float) -> float:
-        px = mx + sign * nx * h
-        py = my + sign * ny * h
-        min_d = float("inf")
-        for other in work_board.tracks:
-            if other.net_code != shorter_net and other.layer == tr.layer:
-                ox = (other.x1_mm + other.x2_mm) / 2.0
-                oy = (other.y1_mm + other.y2_mm) / 2.0
-                min_d = min(min_d, math.hypot(px - ox, py - oy))
-        return min_d
+        def _min_other_dist(sign: float) -> float:
+            px = mx + sign * nx * h
+            py = my + sign * ny * h
+            min_d = float("inf")
+            for other in work_board.tracks:
+                if other.net_code != shorter_net and other.layer == tr.layer:
+                    ox = (other.x1_mm + other.x2_mm) / 2.0
+                    oy = (other.y1_mm + other.y2_mm) / 2.0
+                    min_d = min(min_d, math.hypot(px - ox, py - oy))
+            return min_d
 
-    sign = 1.0 if _min_other_dist(1.0) >= _min_other_dist(-1.0) else -1.0
+        sign = 1.0 if _min_other_dist(1.0) >= _min_other_dist(-1.0) else -1.0
 
-    p0 = (tr.x1_mm, tr.y1_mm)
-    p1 = (round(mx - ux * w / 2.0, 4), round(my - uy * w / 2.0, 4))
-    p2 = (round(p1[0] + sign * nx * h, 4), round(p1[1] + sign * ny * h, 4))
-    p3 = (round(p2[0] + ux * w, 4), round(p2[1] + uy * w, 4))
-    p4 = (round(mx + ux * w / 2.0, 4), round(my + uy * w / 2.0, 4))
-    p5 = (tr.x2_mm, tr.y2_mm)
+        p0 = (tr.x1_mm, tr.y1_mm)
+        p1 = (round(mx - ux * w / 2.0, 4), round(my - uy * w / 2.0, 4))
+        p2 = (round(p1[0] + sign * nx * h, 4), round(p1[1] + sign * ny * h, 4))
+        p3 = (round(p2[0] + ux * w, 4), round(p2[1] + uy * w, 4))
+        p4 = (round(mx + ux * w / 2.0, 4), round(my + uy * w / 2.0, 4))
+        p5 = (tr.x2_mm, tr.y2_mm)
 
-    new_tracks = []
-    for (ax, ay), (bx, by) in [(p0, p1), (p1, p2), (p2, p3), (p3, p4), (p4, p5)]:
-        if math.hypot(bx - ax, by - ay) > 1e-6:
-            seg = copy.copy(tr)
-            seg.x1_mm = ax
-            seg.y1_mm = ay
-            seg.x2_mm = bx
-            seg.y2_mm = by
-            new_tracks.append(seg)
+        new_tracks = []
+        for (ax, ay), (bx, by) in [(p0, p1), (p1, p2), (p2, p3), (p3, p4), (p4, p5)]:
+            if math.hypot(bx - ax, by - ay) > 1e-6:
+                seg = copy.copy(tr)
+                seg.x1_mm = ax
+                seg.y1_mm = ay
+                seg.x2_mm = bx
+                seg.y2_mm = by
+                new_tracks.append(seg)
 
-    work_board.tracks[best_idx : best_idx + 1] = new_tracks
+        work_board.tracks[best_idx : best_idx + 1] = new_tracks
+
     return work_board, check_length_matching(work_board, net_a, net_b, tolerance_mm=tolerance_mm)

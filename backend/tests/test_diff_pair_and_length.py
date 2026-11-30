@@ -109,3 +109,25 @@ def test_optimize_length_matching_reduces_skew(tmp_path: Path) -> None:
     assert after["skew_mm"] < before["skew_mm"]
     assert after["within_tolerance"] is True
     assert measure_net_track_length_mm(matched_board, 1) > before["length_a_mm"]
+
+
+def test_optimize_length_matching_large_skew_uses_multiple_jogs(tmp_path: Path) -> None:
+    pcb_path = tmp_path / "large_skew.kicad_pcb"
+    pcb_path.write_text(SYNTHETIC_TWO_PAIR_KICAD_PCB, encoding="utf-8")
+
+    board = KiCadPCB.load(str(pcb_path))
+    from app.pcb.parser import TrackSegment
+
+    board.tracks = [
+        TrackSegment(x1_mm=5.0, y1_mm=10.0, x2_mm=25.0, y2_mm=10.0, width_mm=0.25, layer="F.Cu", net_code=1),
+        TrackSegment(x1_mm=5.0, y1_mm=12.0, x2_mm=31.0, y2_mm=12.0, width_mm=0.25, layer="F.Cu", net_code=2),
+    ]
+
+    before = check_length_matching(board, 1, 2, tolerance_mm=0.5)
+    assert before["skew_mm"] == 6.0
+    assert before["within_tolerance"] is False
+
+    matched_board, after = optimize_length_matching(board, 1, 2, tolerance_mm=0.5)
+    assert after["within_tolerance"] is True
+    assert after["skew_mm"] <= 0.5
+    assert len(matched_board.tracks) > 2
