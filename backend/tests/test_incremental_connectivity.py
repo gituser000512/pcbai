@@ -92,6 +92,15 @@ def test_refresh_net_connectivity_matches_full_analysis() -> None:
     full_conn = analyze_board_connectivity(board)
     _assert_conn_equal(inc_conn, full_conn)
 
+    # Connect NET2
+    board.tracks.append(
+        TrackSegment(x1_mm=15.0, y1_mm=10.0, x2_mm=25.0, y2_mm=10.0, width_mm=0.25, layer="F.Cu", net_code=2)
+    )
+    inc_conn = refresh_net_connectivity(board, inc_conn, 2)
+    full_conn = analyze_board_connectivity(board)
+    _assert_conn_equal(inc_conn, full_conn)
+
+
     # Fully connect NET1 (2 components -> 1 component)
     board.tracks.append(
         TrackSegment(x1_mm=20.0, y1_mm=10.0, x2_mm=30.0, y2_mm=10.0, width_mm=0.25, layer="F.Cu", net_code=1)
@@ -100,10 +109,16 @@ def test_refresh_net_connectivity_matches_full_analysis() -> None:
     full_conn = analyze_board_connectivity(board)
     _assert_conn_equal(inc_conn, full_conn)
 
-    # Connect NET2
-    board.tracks.append(
-        TrackSegment(x1_mm=15.0, y1_mm=10.0, x2_mm=25.0, y2_mm=10.0, width_mm=0.25, layer="F.Cu", net_code=2)
+
+def test_missing_candidates_have_stable_geometric_order() -> None:
+    board = _make_board()
+    conn = analyze_board_connectivity(board)
+    candidates = conn["missing_connection_candidates"]
+    assert candidates == sorted(
+        candidates,
+        key=lambda c: (
+            c["net_id"], c["distance_mm"], c["from_ref"], c["from_pad"],
+            c["to_ref"], c["to_pad"],
+        ),
     )
-    inc_conn = refresh_net_connectivity(board, inc_conn, 2)
-    full_conn = analyze_board_connectivity(board)
-    _assert_conn_equal(inc_conn, full_conn)
+

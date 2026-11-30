@@ -23,6 +23,18 @@ except ImportError:
 GEOM_TOL_MM = 1e-3  # 1 micrometer geometric tolerance
 
 
+def _candidate_sort_key(candidate: Dict[str, Any]) -> Tuple[Any, ...]:
+    """Return a stable ordering key for reported unrouted connections."""
+    return (
+        int(candidate.get("net_id", 0)),
+        float(candidate.get("distance_mm", 0.0)),
+        str(candidate.get("from_ref", "")),
+        str(candidate.get("from_pad", "")),
+        str(candidate.get("to_ref", "")),
+        str(candidate.get("to_pad", "")),
+    )
+
+
 def _expand_layers(layers: List[str], board_copper_layers: List[str]) -> Set[str]:
     """Expand wildcard copper layers (e.g. '*.Cu') into concrete board copper layers."""
     expanded: Set[str] = set()
@@ -387,7 +399,7 @@ def refresh_net_connectivity(
     updated_cands = [c for c in prev_cands if c.get("net_id") != net_id]
     if net_missing:
         updated_cands.extend(net_missing)
-        updated_cands.sort(key=lambda c: c["net_id"])
+        updated_cands.sort(key=_candidate_sort_key)
     prev_conn["missing_connection_candidates"] = updated_cands
 
     prev_conn["fully_connected_nets"] = sum(1 for n in nets if n.get("is_complete"))
@@ -477,6 +489,8 @@ def analyze_board_connectivity(board: PCBBoard) -> Dict[str, Any]:
             incomplete_nets += 1
             missing_candidates.extend(net_missing)
         net_results.append(net_result)
+
+    missing_candidates.sort(key=_candidate_sort_key)
 
     warnings: List[str] = []
     unsupported_geometry: List[str] = []
