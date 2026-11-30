@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from backend.app.pcb.parser import BoardBoundary, Footprint, Pad, PCBBoard
+from backend.app.pcb.parser import BoardBoundary, Footprint, Pad, PCBBoard, TrackSegment
 from backend.app.pcb.routing.grid import RoutingGrid
 from backend.app.pcb.routing.models import RouteConfig
 from backend.app.pcb.routing.pad_escape import generate_escape_candidates
