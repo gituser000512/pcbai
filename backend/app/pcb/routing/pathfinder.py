@@ -36,6 +36,8 @@ def find_path(
     stats: Optional[Dict[str, int]] = None,
     deadline: Optional[float] = None,
     history_cost: Optional[Dict[Tuple[int, int, int], float]] = None,
+    via_size_mm: float = 0.8,
+    via_drill_mm: float = 0.4,
 ) -> Optional[List[Tuple[int, int, int]]]:
     """Find a deterministic path [(layer_idx, gx, gy), ...] using 3D A*."""
     sx, sy = grid.to_grid(start_x, start_y)
@@ -97,6 +99,11 @@ def find_path(
             val = layer_grid[nx][ny]
             if val != 0 and val != net_code:
                 continue
+            if dx != 0 and dy != 0:
+                v1 = layer_grid[cx + dx][cy]
+                v2 = layer_grid[cx][cy + dy]
+                if (v1 != 0 and v1 != net_code) or (v2 != 0 and v2 != net_code):
+                    continue
             nxt = (cl, nx, ny)
             t_pen = turn_cost if (prev_dir is not None and prev_dir != (dx, dy)) else 0.0
             h_pen = history_cost.get(nxt, 0.0) if history_cost else 0.0
@@ -112,7 +119,7 @@ def find_path(
         for nl in range(len(grid.layers)):
             if nl == cl:
                 continue
-            if not grid.is_passable(nl, cx, cy, net_code):
+            if not grid.can_place_via(cx, cy, net_code, cl, nl, via_size_mm=via_size_mm, via_drill_mm=via_drill_mm):
                 continue
             nxt = (nl, cx, cy)
             tentative_g = cur_g + via_cost

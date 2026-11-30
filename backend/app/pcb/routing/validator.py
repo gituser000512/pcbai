@@ -261,3 +261,42 @@ def validate_route(
                         return False, err
 
     return True, ""
+
+
+def validate_board_copper(
+    board: PCBBoard,
+    clearance_mm: Optional[float] = None,
+    edge_clearance_mm: float = 0.30,
+) -> Tuple[bool, List[str]]:
+    """Validate all tracks and vias on a board against pads, other copper, keepouts, and boundaries."""
+    eff_clearance = clearance_mm if clearance_mm is not None else board.design_rules.clearance_mm
+    errors: List[str] = []
+
+    # Temporarily validate each track and via against the rest of the board
+    orig_tracks = list(board.tracks)
+    orig_vias = list(board.vias)
+    try:
+        for i, tr in enumerate(orig_tracks):
+            board.tracks = orig_tracks[:i] + orig_tracks[i + 1 :]
+            ok, msg = validate_route(
+                board, [tr], [], tr.net_code,
+                clearance_mm=eff_clearance,
+                edge_clearance_mm=edge_clearance_mm,
+            )
+            if not ok:
+                errors.append(msg)
+        board.tracks = orig_tracks
+        for i, via in enumerate(orig_vias):
+            board.vias = orig_vias[:i] + orig_vias[i + 1 :]
+            ok, msg = validate_route(
+                board, [], [via], via.net_code,
+                clearance_mm=eff_clearance,
+                edge_clearance_mm=edge_clearance_mm,
+            )
+            if not ok:
+                errors.append(msg)
+    finally:
+        board.tracks = orig_tracks
+        board.vias = orig_vias
+
+    return len(errors) == 0, errors

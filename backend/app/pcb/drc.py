@@ -353,12 +353,13 @@ class DRCEngine:
             layer_items: List[Tuple[Any, int, str, str, str]] = []
 
             # Pads
+            try:
+                from app.pcb.routing.validator import _pad_polygon
+            except ImportError:
+                from backend.app.pcb.routing.validator import _pad_polygon
             for p in board.pads:
                 if layer in p.layers or "*.Cu" in p.layers:
-                    # Pad geometry
-                    half_w = p.width_mm / 2.0
-                    half_h = p.height_mm / 2.0
-                    geom = box(p.x_mm - half_w, p.y_mm - half_h, p.x_mm + half_w, p.y_mm + half_h)
+                    geom = _pad_polygon(p)
                     layer_items.append((geom, p.net_code, p.net_name, "pad", f"{p.footprint_ref}.{p.pad_id}"))
 
             # Tracks

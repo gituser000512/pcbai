@@ -35,6 +35,12 @@ class RoutingGrid:
         self.cells: List[List[List[int]]] = [
             [[0] * self.ny for _ in range(self.nx)] for _ in range(len(self.layers))
         ]
+        # (x_mm, y_mm, drill_mm) for hole-to-hole clearance checks
+        self.hole_positions: List[Tuple[float, float, float]] = []
+        self.via_hole_blocked: List[List[bool]] = [[False] * self.ny for _ in range(self.nx)]
+        self.trace_width_mm: float = 0.25
+        self.clearance_mm: float = 0.2
+        self.edge_clearance_mm: float = 0.30
 
     def to_grid(self, x_mm: float, y_mm: float) -> Tuple[int, int]:
         gx = max(0, min(self.nx - 1, int(round((x_mm - self.min_x) / self.res))))
@@ -165,6 +171,60 @@ class RoutingGrid:
         val = self.cells[layer_idx][gx][gy]
         return val == 0 or val == net_code
 
+    def mark_hole(self, x_mm: float, y_mm: float, drill_mm: float, default_via_drill_mm: float = 0.4) -> None:
+        """Mark cells within hole-to-hole clearance of an existing drill hole."""
+        self.hole_positions.append((x_mm, y_mm, drill_mm))
+        r = (drill_mm + default_via_drill_mm) / 2.0 + 0.25
+        gx1, gy1 = self.to_grid(x_mm - r, y_mm - r)
+        gx2, gy2 = self.to_grid(x_mm + r, y_mm + r)
+        r2 = r * r
+        for gx in range(gx1, gx2 + 1):
+            dx2 = (self.min_x + gx * self.res - x_mm) ** 2
+            for gy in range(gy1, gy2 + 1):
+                if dx2 + (self.min_y + gy * self.res - y_mm) ** 2 < r2:
+                    self.via_hole_blocked[gx][gy] = True
+
+    def can_place_via(
+        self,
+        gx: int,
+        gy: int,
+        net_code: int,
+        from_layer: int,
+        to_layer: int,
+        via_size_mm: float = 0.8,
+        via_drill_mm: float = 0.4,
+    ) -> bool:
+        """Check whether a via at (gx, gy) satisfies copper, hole-to-hole, and edge clearances."""
+        if not (0 <= gx < self.nx and 0 <= gy < self.ny):
+            return False
+        if self.via_hole_blocked[gx][gy]:
+            return False
+        if not self.is_passable(from_layer, gx, gy, net_code) or not self.is_passable(to_layer, gx, gy, net_code):
+            return False
+
+        # Extra copper radius beyond trace_width_mm / 2.0
+        extra_r = (via_size_mm - self.trace_width_mm) / 2.0
+        if extra_r > 1e-4:
+            cell_r = int(math.ceil(extra_r / self.res))
+            r2 = extra_r * extra_r
+            check_layers = (from_layer, to_layer)
+            for dx in range(-cell_r, cell_r + 1):
+                nx = gx + dx
+                if not (0 <= nx < self.nx):
+                    return False
+                dx_mm = dx * self.res
+                for dy in range(-cell_r, cell_r + 1):
+                    if dx_mm * dx_mm + (dy * self.res) ** 2 > r2:
+                        continue
+                    ny = gy + dy
+                    if not (0 <= ny < self.ny):
+                        return False
+                    for li in check_layers:
+                        val = self.cells[li][nx][ny]
+                        if val != 0 and val != net_code:
+                            return False
+        return True
+
     @classmethod
     def from_board(
         cls,
@@ -178,11 +238,16 @@ class RoutingGrid:
         layers = allowed_layers or [l for l in board.copper_layers if l in ("F.Cu", "B.Cu")] or ["F.Cu", "B.Cu"]
         b = board.boundary
         grid = cls(b.min_x, b.min_y, b.max_x, b.max_y, res_mm=res_mm, layers=layers)
+        grid.trace_width_mm = trace_width_mm
+        grid.clearance_mm = clearance_mm
+        grid.edge_clearance_mm = edge_clearance_mm
         inflate = clearance_mm + trace_width_mm / 2.0
 
         # Mark pads (respecting shape, rotation, and NPTH hole clearance)
         for fp in board.footprints:
             for pad in fp.pads:
+                if pad.drill_mm > 0:
+                    grid.mark_hole(pad.x_mm, pad.y_mm, pad.drill_mm)
                 if pad.pad_type == "np_thru_hole":
                     npth_r = pad.drill_mm / 2.0 + 0.25 + trace_width_mm / 2.0
                     for lyr in layers:
@@ -211,6 +276,7 @@ class RoutingGrid:
 
         # Mark existing vias (through-vias span all copper layers)
         for via in board.vias:
+            grid.mark_hole(via.x_mm, via.y_mm, via.drill_mm)
             is_through = "*.Cu" in via.layers or len(via.layers) == 2
             for lyr in layers:
                 if is_through or lyr in via.layers:
@@ -227,6 +293,12 @@ class RoutingGrid:
         # Mark Edge.Cuts geometry (board outline & footprint-local cutouts)
         from .validator import edge_cut_geometries
         edge_inflate = edge_clearance_mm + trace_width_mm / 2.0
+        if b is not None and b.width > 0 and b.height > 0:
+            for li in range(len(layers)):
+                grid.mark_segment(li, b.min_x, b.min_y, b.max_x, b.min_y, edge_inflate, -1)
+                grid.mark_segment(li, b.max_x, b.min_y, b.max_x, b.max_y, edge_inflate, -1)
+                grid.mark_segment(li, b.max_x, b.max_y, b.min_x, b.max_y, edge_inflate, -1)
+                grid.mark_segment(li, b.min_x, b.max_y, b.min_x, b.min_y, edge_inflate, -1)
         for eg in edge_cut_geometries(board):
             coords = list(eg.coords)
             for i in range(len(coords) - 1):

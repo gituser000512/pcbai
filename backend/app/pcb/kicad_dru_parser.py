@@ -152,3 +152,77 @@ def parse_kicad_dru(path: Path) -> KiCadDruRules:
         min_via_diameter_mm=_first_min("via_diameter"),
         min_via_drill_mm=_first_min("hole_size"),
     )
+
+
+def _layer_matches(rule_layer: Optional[str], target_layer: Optional[str]) -> bool:
+    if not rule_layer or not target_layer:
+        return True
+    rl = rule_layer.strip().lower()
+    tl = target_layer.strip().lower()
+    if rl == tl or rl == "*":
+        return True
+    if rl == "outer":
+        return tl in ("f.cu", "b.cu")
+    if rl == "inner":
+        return tl.startswith("in") and tl.endswith(".cu")
+    return False
+
+
+def _condition_matches(
+    condition: Optional[str],
+    obj_type: str = "track",
+    net_name: Optional[str] = None,
+) -> bool:
+    if not condition:
+        return True
+    cond = condition.strip()
+    # Simple, safe evaluation of common KiCad DRU conditions
+    if "A.Type" in cond:
+        m = re.search(r"A\.Type\s*==\s*'([^']+)'", cond)
+        if m and m.group(1).lower() != obj_type.lower():
+            return False
+    if "A.isPlated()" in cond and obj_type.lower() == "track":
+        return False
+    if net_name and "A.NetName" in cond:
+        m = re.search(r"A\.NetName\s*==\s*'([^']+)'", cond)
+        if m and m.group(1) != net_name:
+            return False
+    return True
+
+
+def resolve_dru_constraints(
+    dru_rules: Optional[KiCadDruRules],
+    layer: Optional[str] = None,
+    obj_type: str = "track",
+    net_name: Optional[str] = None,
+) -> Dict[str, Optional[float]]:
+    """Resolve applicable .kicad_dru minimum constraints for a given layer, object type, and net."""
+    result: Dict[str, Optional[float]] = {
+        "track_width_mm": None,
+        "clearance_mm": None,
+        "via_diameter_mm": None,
+        "via_drill_mm": None,
+        "edge_clearance_mm": None,
+    }
+    if dru_rules is None:
+        return result
+
+    type_map = {
+        "track_width": "track_width_mm",
+        "clearance": "clearance_mm",
+        "via_diameter": "via_diameter_mm",
+        "hole_size": "via_drill_mm",
+        "edge_clearance": "edge_clearance_mm",
+    }
+    for rule in dru_rules.rules:
+        key = type_map.get(rule.constraint_type)
+        if not key or rule.min_mm is None or rule.min_mm <= 0:
+            continue
+        if not _layer_matches(rule.layer, layer):
+            continue
+        if not _condition_matches(rule.condition, obj_type=obj_type, net_name=net_name):
+            continue
+        cur = result[key]
+        if cur is None or rule.min_mm > cur:
+            result[key] = rule.min_mm
+    return result

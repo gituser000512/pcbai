@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import math
 import uuid
-from dataclasses import dataclass
-from typing import List, Tuple
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
 
 try:
     from app.pcb.connectivity import _expand_layers
-    from app.pcb.parser import PCBBoard, Pad, TrackSegment
+    from app.pcb.models import Point
+    from app.pcb.parser import PCBBoard, Pad, TrackSegment, Via
 except ImportError:
     from backend.app.pcb.connectivity import _expand_layers
-    from backend.app.pcb.parser import PCBBoard, Pad, TrackSegment
+    from backend.app.pcb.models import Point
+    from backend.app.pcb.parser import PCBBoard, Pad, TrackSegment, Via
 
 from .grid import RoutingGrid
 from .validator import validate_route
@@ -24,6 +26,119 @@ class EscapeCandidate:
     wy: float
     tracks: List[TrackSegment]
     score: float
+    vias: List[Via] = field(default_factory=list)
+
+
+def _rotated_pad_bbox(pad: Pad) -> Tuple[float, float]:
+    """Return axis-aligned (half_w, half_h) of a rotated pad."""
+    theta = math.radians(getattr(pad, "rotation_deg", 0.0) or 0.0)
+    cos_t = abs(math.cos(theta))
+    sin_t = abs(math.sin(theta))
+    hw = (pad.width_mm * cos_t + pad.height_mm * sin_t) / 2.0
+    hh = (pad.width_mm * sin_t + pad.height_mm * cos_t) / 2.0
+    return hw, hh
+
+
+def _pad_escape_directions(pad: Pad) -> List[Tuple[float, float, float]]:
+    """Return unit escape directions (ux, uy, half_extent) ordered by pad-end first."""
+    theta = math.radians(getattr(pad, "rotation_deg", 0.0) or 0.0)
+    cos_t = math.cos(theta)
+    sin_t = math.sin(theta)
+    # Local X axis in world coords: (cos_t, sin_t); Local Y axis: (-sin_t, cos_t)
+    if pad.width_mm >= pad.height_mm:
+        axes = [
+            (cos_t, sin_t, pad.width_mm / 2.0),
+            (-cos_t, -sin_t, pad.width_mm / 2.0),
+            (-sin_t, cos_t, pad.height_mm / 2.0),
+            (sin_t, -cos_t, pad.height_mm / 2.0),
+        ]
+    else:
+        axes = [
+            (-sin_t, cos_t, pad.height_mm / 2.0),
+            (sin_t, -cos_t, pad.height_mm / 2.0),
+            (cos_t, sin_t, pad.width_mm / 2.0),
+            (-cos_t, -sin_t, pad.width_mm / 2.0),
+        ]
+    return axes
+
+
+def _pad_end_escape_candidates(
+    board: PCBBoard,
+    grid: RoutingGrid,
+    pad: Pad,
+    net_code: int,
+    pad_layers: List[str],
+    trace_width_mm: float,
+    clearance_mm: float,
+    edge_clearance_mm: float,
+    via_dia_mm: float,
+    via_drill_mm: float,
+    max_candidates: int,
+) -> List[EscapeCandidate]:
+    """Generate short pad-end escape segments (including off-grid) to passable grid cells or vias."""
+    results: List[EscapeCandidate] = []
+    directions = _pad_escape_directions(pad)
+    offsets = (0.25, 0.45, 0.70, 1.00)
+
+    for ux, uy, half_ext in directions:
+        for extra in offsets:
+            ex = pad.x_mm + ux * (half_ext + extra)
+            ey = pad.y_mm + uy * (half_ext + extra)
+            gx, gy = grid.to_grid(ex, ey)
+            wx, wy = grid.to_world(gx, gy)
+
+            for lyr in pad_layers:
+                li = grid.layer_to_idx[lyr]
+                # Direct pad-end to passable global grid cell
+                if grid.is_passable(li, gx, gy, net_code):
+                    t1 = TrackSegment(
+                        x1_mm=pad.x_mm, y1_mm=pad.y_mm, x2_mm=ex, y2_mm=ey,
+                        width_mm=trace_width_mm, layer=lyr, net_code=net_code, uuid=str(uuid.uuid4()),
+                    )
+                    segs = [t1]
+                    if math.hypot(wx - ex, wy - ey) > 1e-4:
+                        segs.append(TrackSegment(
+                            x1_mm=ex, y1_mm=ey, x2_mm=wx, y2_mm=wy,
+                            width_mm=trace_width_mm, layer=lyr, net_code=net_code, uuid=str(uuid.uuid4()),
+                        ))
+                    ok, _ = validate_route(
+                        board, segs, [], net_code,
+                        clearance_mm=clearance_mm, edge_clearance_mm=edge_clearance_mm,
+                    )
+                    if ok:
+                        dist = math.hypot(wx - pad.x_mm, wy - pad.y_mm)
+                        results.append(EscapeCandidate(layer=lyr, wx=wx, wy=wy, tracks=segs, score=dist))
+                        if len(results) >= max_candidates:
+                            return results
+
+                # Alternative-layer escape via placement at (ex, ey)
+                if len(grid.layers) > 1:
+                    t_via = TrackSegment(
+                        x1_mm=pad.x_mm, y1_mm=pad.y_mm, x2_mm=ex, y2_mm=ey,
+                        width_mm=trace_width_mm, layer=lyr, net_code=net_code, uuid=str(uuid.uuid4()),
+                    )
+                    via = Via(
+                        x_mm=ex, y_mm=ey, size_mm=via_dia_mm, drill_mm=via_drill_mm,
+                        layers=list(grid.layers[:2]), net_code=net_code, uuid=str(uuid.uuid4()),
+                    )
+                    for alt_lyr in grid.layers:
+                        if alt_lyr == lyr:
+                            continue
+                        alt_li = grid.layer_to_idx[alt_lyr]
+                        if not grid.is_passable(alt_li, gx, gy, net_code):
+                            continue
+                        ok_v, _ = validate_route(
+                            board, [t_via], [via], net_code,
+                            clearance_mm=clearance_mm, edge_clearance_mm=edge_clearance_mm,
+                        )
+                        if ok_v:
+                            dist = math.hypot(ex - pad.x_mm, ey - pad.y_mm) + 0.5
+                            results.append(EscapeCandidate(
+                                layer=alt_lyr, wx=ex, wy=ey, tracks=[t_via], vias=[via], score=dist,
+                            ))
+                            if len(results) >= max_candidates:
+                                return results
+    return results
 
 
 def generate_escape_candidates(
@@ -35,6 +150,9 @@ def generate_escape_candidates(
     clearance_mm: float = 0.20,
     edge_clearance_mm: float = 0.30,
     max_candidates: int = 8,
+    min_track_width_mm: Optional[float] = None,
+    via_dia_mm: float = 0.60,
+    via_drill_mm: float = 0.30,
 ) -> List[EscapeCandidate]:
     """Generate and validate legal pad-escape segments to nearby passable grid cells."""
     copper_layers = board.copper_layers or ["F.Cu", "B.Cu"]
@@ -109,13 +227,35 @@ def generate_escape_candidates(
         if len(candidates) >= max_candidates:
             break
 
-    candidates.sort(key=lambda c: (c.score, c.layer, c.wx, c.wy))
+    # 3. Pad-end & via escape if concentric ring search found nothing
     if not candidates:
-        candidates = _local_fine_escape(
-            board, grid, pad, net_code, pad_layers,
-            trace_width_mm=trace_width_mm, clearance_mm=clearance_mm,
-            edge_clearance_mm=edge_clearance_mm, max_candidates=max_candidates,
-        )
+        widths_to_try = [trace_width_mm]
+        if min_track_width_mm is not None and 0 < min_track_width_mm < trace_width_mm:
+            widths_to_try.append(min_track_width_mm)
+        for tw in widths_to_try:
+            candidates = _pad_end_escape_candidates(
+                board, grid, pad, net_code, pad_layers,
+                trace_width_mm=tw, clearance_mm=clearance_mm,
+                edge_clearance_mm=edge_clearance_mm,
+                via_dia_mm=via_dia_mm, via_drill_mm=via_drill_mm,
+                max_candidates=max_candidates,
+            )
+            if candidates:
+                break
+
+    # 4. Adaptive local fine-grid search (0.125 mm, then 0.0625 mm)
+    if not candidates:
+        for fine_res in (0.125, 0.0625):
+            candidates = _local_fine_escape(
+                board, grid, pad, net_code, pad_layers,
+                trace_width_mm=trace_width_mm, clearance_mm=clearance_mm,
+                edge_clearance_mm=edge_clearance_mm, max_candidates=max_candidates,
+                fine_res_mm=fine_res,
+            )
+            if candidates:
+                break
+
+    candidates.sort(key=lambda c: (c.score, c.layer, c.wx, c.wy))
     return candidates[:max_candidates]
 
 
@@ -132,7 +272,7 @@ def _local_fine_escape(
     window_mm: float = 2.0,
     fine_res_mm: float = 0.125,
 ) -> List[EscapeCandidate]:
-    """Bounded 0.125mm local fine-grid search from pad to a passable global grid cell."""
+    """Bounded local fine-grid search from pad to a passable global grid cell."""
     from .geometry import path_to_tracks_and_vias
     from .pathfinder import find_path
 
@@ -148,8 +288,9 @@ def _local_fine_escape(
             if abs(op.x_mm - pad.x_mm) > window_mm + 2.0 or abs(op.y_mm - pad.y_mm) > window_mm + 2.0:
                 continue
             nc = op.net_code if op.net_code > 0 else -1
-            hw = op.width_mm / 2.0 + inflate
-            hh = op.height_mm / 2.0 + inflate
+            pad_hw, pad_hh = _rotated_pad_bbox(op)
+            hw = pad_hw + inflate
+            hh = pad_hh + inflate
             for lyr in pad_layers:
                 if "*.Cu" in op.layers or lyr in op.layers:
                     fine.mark_rect(fine.layer_to_idx[lyr], op.x_mm - hw, op.y_mm - hh, op.x_mm + hw, op.y_mm + hh, nc)

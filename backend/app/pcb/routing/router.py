@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import copy
+import re
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from app.pcb.connectivity import _expand_layers, analyze_board_connectivity, refresh_net_connectivity
@@ -20,6 +21,12 @@ from .models import RouteAttempt, RouteConfig, RouteResult
 from .pad_escape import generate_escape_candidates
 from .pathfinder import find_path
 from .validator import validate_route
+
+
+def _extract_blocking_net(err: str) -> Optional[int]:
+    """Extract blocking net_code from a validator error message if present."""
+    m = re.search(r"against (?:track|via) on net (\d+)", err or "")
+    return int(m.group(1)) if m else None
 
 
 def _find_pad(board: PCBBoard, ref: str, pad_id: str) -> Optional[Pad]:
@@ -212,6 +219,7 @@ def route_board(
 
         l1 = sorted(_expand_layers(p1.layers, copper_layers) & set(grid.layers))
         l2 = sorted(_expand_layers(p2.layers, copper_layers) & set(grid.layers))
+        net_tw, net_cl, net_vs, net_vd = _resolve_net_rules(cfg, net_name)
 
         path_stats: Dict[str, int] = {}
         remaining_budget = max(1, cfg.max_work_budget - work_used)
@@ -230,6 +238,8 @@ def route_board(
             stats=path_stats,
             deadline=deadline,
             history_cost=history_cost,
+            via_size_mm=net_vs,
+            via_drill_mm=net_vd,
         )
         work_used += path_stats.get("expansions", 0)
 
@@ -310,7 +320,6 @@ def route_board(
             )
             continue
 
-        net_tw, net_cl, net_vs, net_vd = _resolve_net_rules(cfg, net_name)
         new_tracks, new_vias = path_to_tracks_and_vias(
             grid,
             path,
@@ -323,6 +332,29 @@ def route_board(
         )
 
         ok, err = validate_route(work_board, new_tracks, new_vias, net_id, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm)
+        if not ok and time.perf_counter() < deadline and work_used < cfg.max_work_budget:
+            # Penalize offending path cells and retry find_path once before escape/rip-up
+            for pt in path:
+                history_cost[pt] = history_cost.get(pt, 0.0) + 5.0
+            retry_stats: Dict[str, int] = {}
+            rem_b = max(1, cfg.max_work_budget - work_used)
+            retry_path = find_path(
+                grid, p1.x_mm, p1.y_mm, l1, p2.x_mm, p2.y_mm, l2,
+                net_code=net_id, via_cost=cfg.via_cost, turn_cost=cfg.turn_cost,
+                max_expansions=min(30000, rem_b), stats=retry_stats, deadline=deadline,
+                history_cost=history_cost, via_size_mm=net_vs, via_drill_mm=net_vd,
+            )
+            work_used += retry_stats.get("expansions", 0)
+            if retry_path and retry_path != path:
+                r_tr, r_via = path_to_tracks_and_vias(
+                    grid, retry_path, (p1.x_mm, p1.y_mm), (p2.x_mm, p2.y_mm),
+                    net_code=net_id, trace_width_mm=net_tw, via_size_mm=net_vs, via_drill_mm=net_vd,
+                )
+                ok_r, err_r = validate_route(work_board, r_tr, r_via, net_id, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm)
+                if ok_r:
+                    new_tracks, new_vias, ok, err = r_tr, r_via, True, ""
+                else:
+                    path, err = retry_path, err_r
         if not ok and time.perf_counter() < deadline and work_used < cfg.max_work_budget:
             esc1 = generate_escape_candidates(work_board, grid, p1, net_id, trace_width_mm=net_tw, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm, max_candidates=4)
             esc2 = generate_escape_candidates(work_board, grid, p2, net_id, trace_width_mm=net_tw, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm, max_candidates=4)
@@ -397,6 +429,7 @@ def route_board(
                         net_id,
                     )
             for via in new_vias:
+                grid.mark_hole(via.x_mm, via.y_mm, via.drill_mm)
                 is_through = "*.Cu" in via.layers or len(via.layers) == 2
                 for lyr in grid.layers:
                     if is_through or lyr in via.layers:
