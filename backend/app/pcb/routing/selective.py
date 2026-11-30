@@ -48,6 +48,27 @@ def _collect_net_pads(board: PCBBoard, net_code: int) -> List[Pad]:
     return pads
 
 
+def _connection_order(board: PCBBoard, net_codes: Iterable[int]) -> List[int]:
+    """Order nets deterministically, routing the most constrained nets first.
+
+    Multi-pad nets and nets spanning a larger area consume more routing
+    flexibility.  Scheduling them before short, simple nets reduces the chance
+    that easy routes occupy the corridors needed by harder connections.  The
+    net code is the final tie-breaker so repeated runs remain reproducible.
+    """
+    unique_codes = {int(nc) for nc in net_codes if int(nc) > 0}
+
+    def priority(nc: int) -> Tuple[int, float, int]:
+        pads = _collect_net_pads(board, nc)
+        span = 0.0
+        for i, pad in enumerate(pads):
+            for other in pads[i + 1:]:
+                span = max(span, math.hypot(pad.x_mm - other.x_mm, pad.y_mm - other.y_mm))
+        return (-len(pads), -span, nc)
+
+    return sorted(unique_codes, key=priority)
+
+
 def _is_net_connected(board: PCBBoard, net_code: int) -> bool:
     """Check if all pads on ``net_code`` are connected by existing tracks/vias."""
     pads = _collect_net_pads(board, net_code)
@@ -111,7 +132,7 @@ def route_selected_nets(
     routed_nets: List[int] = []
     failed_nets: List[int] = []
 
-    for nc in net_codes:
+    for nc in _connection_order(work_board, net_codes):
         pads = _collect_net_pads(work_board, nc)
         if len(pads) < 2:
             routed_nets.append(nc)

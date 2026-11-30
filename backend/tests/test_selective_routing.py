@@ -10,6 +10,7 @@ if str(ROOT) not in sys.path:
 
 from app.pcb.parser import KiCadPCB, TrackSegment, Via
 from app.pcb.routing.selective import (
+    _connection_order,
     _track_key,
     _via_key,
     reroute_selected_nets,
@@ -33,6 +34,15 @@ def test_route_selected_nets_and_preserve_original_copper(tmp_path):
     assert any(_track_key(tr) == _track_key(orig_track) for tr in routed.tracks)
     assert any(tr.net_code == 1 for tr in routed.tracks)
     assert not any(tr.net_code == 2 for tr in routed.tracks)
+
+
+def test_connection_order_prioritizes_constrained_nets_deterministically(tmp_path):
+    p = tmp_path / "order.kicad_pcb"
+    p.write_text(SYNTHETIC_TWO_PAIR_KICAD_PCB, encoding="utf-8")
+    board = KiCadPCB.load(str(p))
+
+    # Net 1 and 2 have equal pad counts/span; net code is the stable tie-break.
+    assert _connection_order(board, [2, 1, 2]) == [1, 2]
 
 
 def test_route_incomplete_nets_and_region_routing(tmp_path):
