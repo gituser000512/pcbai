@@ -1,9 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import type {
   BoardMetadata,
   BoardAnalysis,
+  BoardIssuesReport,
   BoardSetupConfig,
   GeometryData,
   JobStatus,
@@ -13,6 +12,7 @@ import type {
 } from "../types";
 import { PCBViewer } from "./PCBViewer";
 import { DocsAndRulesPanel } from "./DocsAndRulesPanel";
+import { LeftPanel } from "./LeftPanel";
 import { ThemeToggle } from "../context/ThemeContext";
 import * as api from "../services/api";
 import {
@@ -26,7 +26,6 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronLeft,
-  AlertTriangle,
   Layers,
   Eye,
   EyeOff,
@@ -35,18 +34,26 @@ import {
   Ruler,
   Search,
   SlidersHorizontal,
-  Send,
-  Paperclip,
-  RotateCcw,
   Pencil,
-  GitBranch,
-  Bot,
-  Square,
-  Minus,
-  Circle,
-  Grid3X3,
-  Zap,
 } from "lucide-react";
+import {
+  PlanesIcon,
+  WiresIcon,
+  ViasIcon,
+  PinsIcon,
+  OutlinesIcon,
+  TitlesIcon,
+  KeepoutsIcon,
+  WireKeepoutsIcon,
+  ViaKeepoutsIcon,
+  PlacementKeepoutsIcon,
+  ClearanceIcon,
+  DecouplingIcon,
+  DiffPairsIcon,
+  RatlinesIcon,
+  RulersIcon,
+  BackgroundGridIcon,
+} from "./CadIcons";
 
 export interface CooperChatMessage {
   sender: "user" | "cooper";
@@ -63,6 +70,9 @@ interface PCBWorkspaceProps {
   geometry: GeometryData;
   solutionGeometry: GeometryData | null;
   solutions: Solution[];
+  boardIssues?: BoardIssuesReport | null;
+  isAutoFixing?: boolean;
+  onAutoFix?: (solutionId?: string) => void;
   jobStatus: JobStatus | null;
   jobLogs: string[];
   isRouting: boolean;
@@ -83,6 +93,7 @@ interface PCBWorkspaceProps {
   onChatInputChange?: (val: string) => void;
   onSendChatMessage?: (customText?: string) => void;
   onApprovalDecision?: (msgIdx: number, actionId: string, approve: boolean) => void;
+  onSelectSolution?: (solutionId: string) => void;
 }
 
 const LAYER_META: Record<string, { color: string; label: string }> = {
@@ -99,6 +110,9 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
   geometry,
   solutionGeometry,
   solutions,
+  boardIssues = null,
+  isAutoFixing = false,
+  onAutoFix,
   jobStatus,
   isRouting,
   routeStrategy,
@@ -117,6 +131,7 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
   onChatInputChange,
   onSendChatMessage,
   onApprovalDecision,
+  onSelectSolution,
 }) => {
   const [activeTab, setActiveTab] = useState<"setup" | "pcb" | "docs">("pcb");
   const [leftOpen, setLeftOpen] = useState<boolean>(true);
@@ -126,15 +141,21 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
   );
   const [selectedRevIdx, setSelectedRevIdx] = useState<number>(0);
 
+  useEffect(() => {
+    if (solutionGeometry) {
+      setViewportMode("routed");
+    }
+  }, [solutionGeometry]);
+
   // Left panel collapsible sections
   const [revisionsOpen, setRevisionsOpen] = useState<boolean>(false);
   const [anomaliesOpen, setAnomaliesOpen] = useState<boolean>(false);
-  const [statsOpen, setStatsOpen] = useState<boolean>(false);
   const [cooperOpen, setCooperOpen] = useState<boolean>(true);
 
   // Right panel collapsible sections
   const [layersOpen, setLayersOpen] = useState<boolean>(true);
   const [objectsOpen, setObjectsOpen] = useState<boolean>(true);
+  const [guidesOpen, setGuidesOpen] = useState<boolean>(true);
 
   // Canvas floating tool state
   const [activeTool, setActiveTool] = useState<"select" | "measure" | "inspect" | "display">("select");
@@ -295,14 +316,28 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
       wires: true,
       vias: true,
       pins: true,
+      outlines: true,
+      titles: true,
+      keepouts: true,
+      wire_keepouts: true,
+      via_keepouts: true,
+      placement_keepouts: true,
       airwires: true,
     },
+    guides: {
+      clearance: false,
+      decoupling: true,
+      diff_pairs: true,
+      ratlines: true,
+      rulers: true,
+      grid: true,
+    },
+    planes_opacity: 0.8,
   }));
 
   const activeGeometry =
     viewportMode === "routed" && solutionGeometry ? solutionGeometry : geometry;
   const activeSolution = solutions[selectedRevIdx] || solutions[0] || null;
-  const anomalies = activeGeometry.drc_violations || [];
   const hasRoutingActivity = isRouting || solutions.length > 0;
 
   const toggleLayer = (layer: string) => {
@@ -313,9 +348,42 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
   };
 
   const toggleObject = (key: keyof BoardVisibilityState["objects"]) => {
+    setVisibility((prev) => {
+      const nextVal = !prev.objects[key];
+      const nextObjects = { ...prev.objects, [key]: nextVal };
+      const nextGuides = { ...prev.guides };
+      if (key === "airwires") {
+        nextGuides.ratlines = nextVal;
+      }
+      return {
+        ...prev,
+        objects: nextObjects,
+        guides: nextGuides,
+      };
+    });
+  };
+
+  const toggleGuide = (key: keyof BoardVisibilityState["guides"]) => {
+    setVisibility((prev) => {
+      const currGuides = prev.guides;
+      const nextVal = !currGuides[key];
+      const nextGuides = { ...currGuides, [key]: nextVal };
+      const nextObjects = { ...prev.objects };
+      if (key === "ratlines") {
+        nextObjects.airwires = nextVal;
+      }
+      return {
+        ...prev,
+        guides: nextGuides,
+        objects: nextObjects,
+      };
+    });
+  };
+
+  const setPlanesOpacity = (opacity: number) => {
     setVisibility((prev) => ({
       ...prev,
-      objects: { ...prev.objects, [key]: !prev.objects[key] },
+      planes_opacity: opacity,
     }));
   };
 
@@ -327,8 +395,23 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
         wires: true,
         vias: true,
         pins: true,
+        outlines: true,
+        titles: true,
+        keepouts: true,
+        wire_keepouts: true,
+        via_keepouts: true,
+        placement_keepouts: true,
         airwires: true,
       },
+      guides: {
+        clearance: false,
+        decoupling: true,
+        diff_pairs: true,
+        ratlines: true,
+        rulers: true,
+        grid: true,
+      },
+      planes_opacity: 0.8,
     });
     setSelectedObject(null);
   };
@@ -812,295 +895,50 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
       ) : (
         /* THREE-PANEL PCB WORKSPACE */
         <div className="flex-1 flex min-h-0 overflow-hidden">
-          {/* LEFT PANEL (~25%) */}
+          {/* LEFT PANEL (~26%) */}
           {leftOpen && (
-            <aside className="w-[25%] min-w-[280px] max-w-[380px] shrink-0 bg-[var(--bg-panel)] border-r border-[var(--border-default)] flex flex-col min-h-0">
-              {/* Collapsible Top Sections */}
-              <div className="overflow-y-auto divide-y divide-[#E2E5E9] shrink-0 max-h-[45%]">
-                {/* Net Inspector */}
-                {selectedNet && (
-                  <div className="px-4 py-3 bg-[#FFF7ED]/60 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[12px] font-semibold text-[var(--text-primary)]">
-                        Net Inspector: <span className="font-mono text-[var(--accent-primary)]">{selectedNet}</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedNet(null)}
-                        className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                      >
-                        Clear
-                      </button>
-                    </div>
-                    {(() => {
-                      const netPads = activeGeometry.footprints.flatMap((fp) =>
-                        fp.pads.filter((p) => p.net_name === selectedNet).map((p) => ({ ref: fp.ref, id: p.id, net_id: p.net_id }))
-                      );
-                      const netId = netPads[0]?.net_id;
-                      const netTracks = netId ? activeGeometry.tracks.filter((t) => t.net_id === netId) : [];
-                      const netVias = netId ? activeGeometry.vias.filter((v) => v.net_id === netId) : [];
-                      const totalLen = netTracks.reduce((acc, t) => acc + Math.hypot(t.x2 - t.x1, t.y2 - t.y1), 0);
-                      const layersUsed = Array.from(new Set(netTracks.map((t) => t.layer)));
-                      return (
-                        <div className="text-[11px] text-[#475467] grid grid-cols-2 gap-x-2 gap-y-0.5">
-                          <span>Class: {(setupConfig?.net_assignments || {})[selectedNet] || "Default"}</span>
-                          <span>Type: {(setupConfig?.net_types || {})[selectedNet] || "Signal"}</span>
-                          <span>Pads: {netPads.length}</span>
-                          <span>Tracks: {netTracks.length}</span>
-                          <span>Vias: {netVias.length}</span>
-                          <span>Length: {totalLen.toFixed(2)} mm</span>
-                          <span className="col-span-2 truncate">
-                            Layers: {layersUsed.length > 0 ? layersUsed.join(", ") : "None"}
-                          </span>
-                        </div>
-                      );
-                    })()}
-                  </div>
-                )}
-                {/* Revisions */}
-                <div>
-                  <button
-                    onClick={() => setRevisionsOpen((v) => !v)}
-                    className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--bg-app)] transition-colors"
-                  >
-                    <span className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-                      {revisionsOpen ? <ChevronDown className="w-4 h-4 text-[var(--text-secondary)]" /> : <ChevronRight className="w-4 h-4 text-[var(--text-secondary)]" />}
-                      <GitBranch className="w-4 h-4 text-[var(--text-secondary)]" />
-                      Revisions
-                    </span>
-                    <span className="px-2 py-0.5 text-[11px] font-medium bg-[var(--bg-app)] border border-[var(--border-default)] rounded-full text-[var(--text-secondary)]">
-                      {solutions.length}
-                    </span>
-                  </button>
-                  {revisionsOpen && (
-                    <div className="px-4 pb-3 space-y-1.5">
-                      {solutions.length === 0 ? (
-                        <div className="text-[12px] text-[var(--text-secondary)]">No routing revisions yet.</div>
-                      ) : (
-                        solutions.map((s, idx) => (
-                          <button
-                            key={s.id}
-                            onClick={() => {
-                              setSelectedRevIdx(idx);
-                              setViewportMode("routed");
-                            }}
-                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border transition-colors ${
-                              selectedRevIdx === idx && viewportMode === "routed"
-                                ? "bg-[#FFF7ED] border-[var(--accent-primary)] text-[var(--text-primary)]"
-                                : "bg-[var(--bg-app)] border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
-                          >
-                            <span className="font-medium">Rev {solutions.length - idx}</span>
-                            <span>{Math.round(s.metrics.completion_percentage)}% · {s.metrics.via_count}v</span>
-                          </button>
-                        ))
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Anomalies */}
-                <div>
-                  <button
-                    onClick={() => setAnomaliesOpen((v) => !v)}
-                    className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--bg-app)] transition-colors"
-                  >
-                    <span className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-                      {anomaliesOpen ? <ChevronDown className="w-4 h-4 text-[var(--text-secondary)]" /> : <ChevronRight className="w-4 h-4 text-[var(--text-secondary)]" />}
-                      <AlertTriangle className="w-4 h-4 text-[var(--accent-primary)]" />
-                      Anomalies
-                    </span>
-                    <span className="px-2 py-0.5 text-[11px] font-medium bg-[var(--bg-app)] border border-[var(--border-default)] rounded-full text-[var(--text-secondary)]">
-                      {anomalies.length}
-                    </span>
-                  </button>
-                  {anomaliesOpen && (
-                    <div className="px-4 pb-3 space-y-1.5 max-h-40 overflow-y-auto">
-                      {anomalies.length === 0 ? (
-                        <div className="text-[12px] text-[var(--text-secondary)]">No anomalies detected.</div>
-                      ) : (
-                        anomalies.slice(0, 20).map((m: any, i: number) => (
-                          <button
-                            key={i}
-                            onClick={() =>
-                              setSelectedObject({
-                                type: "pad",
-                                ref: m.rule_type || "DRC",
-                                padId: String(i + 1),
-                                x: m.x_mm || 0,
-                                y: m.y_mm || 0,
-                                net_id: 0,
-                                net_name: m.description || "",
-                                layers: ["F.Cu"],
-                                padType: "smd",
-                              })
-                            }
-                            className="w-full text-left px-2.5 py-1.5 rounded-md bg-[var(--bg-app)] hover:bg-[#FFF7ED] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)] transition-colors"
-                          >
-                            <div className="font-medium truncate">{m.rule_type}</div>
-                            <div className="text-[11px] text-[var(--text-secondary)] truncate">{m.description}</div>
-                          </button>
-                        ))
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Collapsed Board Statistics */}
-                <div>
-                  <button
-                    onClick={() => setStatsOpen((v) => !v)}
-                    className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--bg-app)] transition-colors"
-                  >
-                    <span className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-                      {statsOpen ? <ChevronDown className="w-4 h-4 text-[var(--text-secondary)]" /> : <ChevronRight className="w-4 h-4 text-[var(--text-secondary)]" />}
-                      Board Statistics
-                    </span>
-                  </button>
-                  {statsOpen && (
-                    <div className="px-4 pb-3 grid grid-cols-2 gap-2 text-[12px]">
-                      <div className="bg-[var(--bg-app)] p-2 rounded-md border border-[var(--border-default)]">
-                        <div className="text-[var(--text-secondary)]">Size</div>
-                        <div className="font-medium text-[var(--text-primary)]">
-                          {activeBoard.dimensions.width_mm.toFixed(1)}×{activeBoard.dimensions.height_mm.toFixed(1)}mm
-                        </div>
-                      </div>
-                      <div className="bg-[var(--bg-app)] p-2 rounded-md border border-[var(--border-default)]">
-                        <div className="text-[var(--text-secondary)]">Nets</div>
-                        <div className="font-medium text-[var(--text-primary)]">
-                          {analysis?.analysis.nets.total_count ?? activeBoard.net_count}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Cooper AI Assistant (Expanded by Default, fills remaining left panel) */}
-              <div className="flex-1 flex flex-col min-h-0 border-t border-[var(--border-default)]">
-                <button
-                  onClick={() => setCooperOpen((v) => !v)}
-                  className="px-4 py-3 flex items-center justify-between text-left border-b border-[var(--border-default)] shrink-0"
-                >
-                  <span className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-                    <Bot className="w-4 h-4 text-[var(--accent-primary)]" />
-                    NEXUS AI Assistant
-                  </span>
-                  {cooperOpen ? <ChevronDown className="w-4 h-4 text-[var(--text-secondary)]" /> : <ChevronRight className="w-4 h-4 text-[var(--text-secondary)]" />}
-                </button>
-
-                {cooperOpen && (
-                  <>
-                    <div className="flex-1 overflow-y-auto p-3 space-y-3 bg-[var(--bg-app)]">
-                      {chatMessages.length === 0 ? (
-                        <div className="text-[12px] text-[var(--text-secondary)] bg-[var(--bg-panel)] border border-[var(--border-default)] rounded-lg p-3">
-                          Ask NEXUS to summarize the board, inspect incomplete nets, or route connections.
-                        </div>
-                      ) : (
-                        chatMessages.map((m, idx) => (
-                          <div
-                            key={idx}
-                            className={`flex flex-col ${
-                              m.sender === "user" ? "items-end" : "items-start"
-                            }`}
-                          >
-                            <div
-                              className={`max-w-[90%] rounded-lg px-3 py-2 text-[13px] leading-relaxed ${
-                                m.sender === "user"
-                                  ? "bg-[var(--accent-primary)] text-white"
-                                  : "bg-[var(--bg-panel)] border border-[var(--border-default)] text-[var(--text-primary)]"
-                              }`}
-                            >
-                              {m.sender === "cooper" ? (
-                                <ReactMarkdown
-                                  remarkPlugins={[remarkGfm]}
-                                  components={{
-                                    h1: ({ children }) => <h1 className="text-[14px] font-bold mt-1 mb-1">{children}</h1>,
-                                    h2: ({ children }) => <h2 className="text-[13px] font-bold mt-1 mb-1">{children}</h2>,
-                                    h3: ({ children }) => <h3 className="text-[13px] font-semibold text-[var(--accent-primary)] mt-1 mb-1">{children}</h3>,
-                                    p: ({ children }) => <p className="mb-1.5 last:mb-0">{children}</p>,
-                                    ul: ({ children }) => <ul className="list-disc pl-4 mb-1.5 space-y-0.5">{children}</ul>,
-                                    ol: ({ children }) => <ol className="list-decimal pl-4 mb-1.5 space-y-0.5">{children}</ol>,
-                                    code: ({ className, children }) =>
-                                      className ? (
-                                        <pre className="bg-[var(--bg-app)] border border-[var(--border-default)] rounded p-2 my-1 overflow-x-auto text-[11px]">
-                                          <code>{children}</code>
-                                        </pre>
-                                      ) : (
-                                        <code className="bg-[var(--bg-app)] px-1 py-0.5 rounded text-[11px] border border-[var(--border-default)]">
-                                          {children}
-                                        </code>
-                                      ),
-                                  }}
-                                >
-                                  {m.text}
-                                </ReactMarkdown>
-                              ) : (
-                                <span className="whitespace-pre-wrap">{m.text}</span>
-                              )}
-
-                              {m.pending_approval && !m.approvalHandled && onApprovalDecision && (
-                                <div className="mt-2 flex items-center gap-2">
-                                  <button
-                                    onClick={() => onApprovalDecision(idx, m.pending_approval!.action_id, true)}
-                                    disabled={isChatLoading}
-                                    className="px-2.5 py-1 bg-[var(--accent-primary)] text-white text-[11px] font-semibold rounded-md hover:bg-[var(--accent-hover)] disabled:opacity-50"
-                                  >
-                                    Approve
-                                  </button>
-                                  <button
-                                    onClick={() => onApprovalDecision(idx, m.pending_approval!.action_id, false)}
-                                    disabled={isChatLoading}
-                                    className="px-2.5 py-1 bg-[var(--bg-app)] text-[var(--text-primary)] border border-[var(--border-default)] text-[11px] font-semibold rounded-md hover:bg-[#E2E5E9] disabled:opacity-50"
-                                  >
-                                    Reject
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        ))
-                      )}
-                      {isChatLoading && (
-                        <div className="text-[12px] text-[var(--text-secondary)] italic">NEXUS is thinking...</div>
-                      )}
-                    </div>
-
-                    {/* Fixed Bottom Chat Input */}
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        onSendChatMessage?.();
-                      }}
-                      className="p-3 bg-[var(--bg-panel)] border-t border-[var(--border-default)] flex items-center gap-2 shrink-0"
-                    >
-                      <button
-                        type="button"
-                        title="Attach"
-                        className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] rounded-md"
-                      >
-                        <Paperclip className="w-4 h-4" />
-                      </button>
-                      <input
-                        type="text"
-                        value={chatInput}
-                        onChange={(e) => onChatInputChange?.(e.target.value)}
-                        placeholder="Ask NEXUS about your board"
-                        className="flex-1 bg-[var(--bg-app)] border border-[var(--border-default)] rounded-lg px-3 py-1.5 text-[13px] text-[var(--text-primary)] placeholder-[#667085] focus:outline-none focus:border-[var(--accent-primary)]"
-                      />
-                      <button
-                        type="submit"
-                        disabled={isChatLoading || !chatInput.trim()}
-                        title="Send"
-                        className="p-2 bg-[var(--accent-primary)] text-white rounded-lg hover:bg-[var(--accent-hover)] disabled:opacity-40 transition-colors"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                      </button>
-                    </form>
-                  </>
-                )}
-              </div>
-            </aside>
+            <LeftPanel
+              activeBoard={activeBoard}
+              analysis={analysis}
+              geometry={geometry}
+              activeGeometry={activeGeometry}
+              setupConfig={setupConfig}
+              solutions={solutions}
+              boardIssues={boardIssues}
+              isAutoFixing={isAutoFixing}
+              onAutoFix={onAutoFix}
+              selectedRevIdx={selectedRevIdx}
+              onSelectRevIdx={(idx) => {
+                setSelectedRevIdx(idx);
+                setViewportMode("routed");
+                if (solutions[idx]) {
+                  onSelectSolution?.(solutions[idx].id);
+                }
+              }}
+              selectedNet={selectedNet}
+              onSelectNet={setSelectedNet}
+              selectedObject={selectedObject}
+              onSelectObject={setSelectedObject}
+              chatMessages={chatMessages}
+              chatInput={chatInput}
+              isChatLoading={isChatLoading}
+              onChatInputChange={onChatInputChange ?? (() => {})}
+              onSendChatMessage={(customMsg) => {
+                if (customMsg) {
+                  onChatInputChange?.(customMsg);
+                  setTimeout(() => onSendChatMessage?.(), 60);
+                } else {
+                  onSendChatMessage?.();
+                }
+              }}
+              onApprovalDecision={onApprovalDecision}
+              revisionsOpen={revisionsOpen}
+              setRevisionsOpen={setRevisionsOpen}
+              anomaliesOpen={anomaliesOpen}
+              setAnomaliesOpen={setAnomaliesOpen}
+              nexusOpen={cooperOpen}
+              setNexusOpen={setCooperOpen}
+            />
           )}
 
           {/* CENTRAL PCB CANVAS (~50% or expanded) */}
@@ -1200,7 +1038,11 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
 
                 <div className="flex items-center gap-1">
                   <button
-                    onClick={() => setSelectedRevIdx((i) => Math.min(solutions.length - 1, i + 1))}
+                    onClick={() => {
+                      const newIdx = Math.min(solutions.length - 1, selectedRevIdx + 1);
+                      setSelectedRevIdx(newIdx);
+                      if (solutions[newIdx]) onSelectSolution?.(solutions[newIdx].id);
+                    }}
                     disabled={selectedRevIdx >= solutions.length - 1}
                     title="Previous Revision"
                     className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-30"
@@ -1213,13 +1055,19 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
                     max={Math.max(0, solutions.length - 1)}
                     value={selectedRevIdx}
                     onChange={(e) => {
-                      setSelectedRevIdx(Number(e.target.value));
+                      const newIdx = Number(e.target.value);
+                      setSelectedRevIdx(newIdx);
                       setViewportMode("routed");
+                      if (solutions[newIdx]) onSelectSolution?.(solutions[newIdx].id);
                     }}
                     className="w-20 accent-[#F97316]"
                   />
                   <button
-                    onClick={() => setSelectedRevIdx((i) => Math.max(0, i - 1))}
+                    onClick={() => {
+                      const newIdx = Math.max(0, selectedRevIdx - 1);
+                      setSelectedRevIdx(newIdx);
+                      if (solutions[newIdx]) onSelectSolution?.(solutions[newIdx].id);
+                    }}
                     disabled={selectedRevIdx <= 0}
                     title="Next Revision"
                     className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-30"
@@ -1290,44 +1138,152 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
                   )}
                 </div>
 
-                {/* Objects */}
-                <div>
-                  <button
-                    onClick={() => setObjectsOpen((v) => !v)}
-                    className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--bg-app)] transition-colors"
-                  >
-                    <span className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-                      {objectsOpen ? <ChevronDown className="w-4 h-4 text-[var(--text-secondary)]" /> : <ChevronRight className="w-4 h-4 text-[var(--text-secondary)]" />}
-                      Objects
-                    </span>
-                  </button>
+                {/* Objects Section */}
+                <div className="border-t border-[var(--border-default)]">
+                  <div className="px-3 pt-3 pb-1">
+                    <button
+                      onClick={() => setObjectsOpen((v) => !v)}
+                      className="w-full flex items-center justify-between text-left group"
+                    >
+                      <div className="flex items-center gap-2 flex-1 mr-3">
+                        <span className="text-[13px] font-semibold text-[var(--text-secondary)]">Objects</span>
+                        <div className="h-[1px] flex-1 bg-[var(--border-default)]" />
+                      </div>
+                      {objectsOpen ? (
+                        <ChevronDown className="w-4 h-4 text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] transition-colors" />
+                      ) : (
+                        <ChevronRight className="w-4 h-4 text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] transition-colors" />
+                      )}
+                    </button>
+                  </div>
                   {objectsOpen && (
-                    <div className="px-4 pb-3 space-y-1">
+                    <div className="px-2 pb-2 space-y-0.5">
                       {[
-                        { key: "planes" as const, label: "Planes", icon: Square },
-                        { key: "wires" as const, label: "Wires", icon: Minus },
-                        { key: "vias" as const, label: "Vias", icon: Circle },
-                        { key: "pins" as const, label: "Pins", icon: Grid3X3 },
-                        { key: "airwires" as const, label: "Ratsnest", icon: Zap },
+                        { key: "planes" as const, label: "Planes", icon: PlanesIcon, hasSlider: true },
+                        { key: "wires" as const, label: "Wires", icon: WiresIcon },
+                        { key: "vias" as const, label: "Vias", icon: ViasIcon },
+                        { key: "pins" as const, label: "Pins", icon: PinsIcon },
+                        { key: "outlines" as const, label: "Outlines", icon: OutlinesIcon },
+                        { key: "titles" as const, label: "Titles", icon: TitlesIcon },
+                        { key: "keepouts" as const, label: "Keepouts", icon: KeepoutsIcon },
+                        { key: "wire_keepouts" as const, label: "Wire Keepouts", icon: WireKeepoutsIcon },
+                        { key: "via_keepouts" as const, label: "Via Keepouts", icon: ViaKeepoutsIcon },
+                        { key: "placement_keepouts" as const, label: "Placement Keepouts", icon: PlacementKeepoutsIcon },
                       ].map((obj) => {
                         const visible = visibility.objects[obj.key];
                         const Icon = obj.icon;
                         return (
-                          <button
+                          <div
                             key={obj.key}
-                            onClick={() => toggleObject(obj.key)}
-                            className="w-full flex items-center justify-between px-2.5 py-2 rounded-md hover:bg-[var(--bg-app)] transition-colors"
+                            className="w-full flex items-center justify-between px-2.5 py-1 rounded-md hover:bg-[var(--bg-app)] transition-colors"
                           >
-                            <span className="flex items-center gap-2.5 text-[13px] text-[var(--text-primary)]">
-                              <Icon className="w-4 h-4 text-[var(--text-secondary)]" />
-                              {obj.label}
-                            </span>
-                            {visible ? (
-                              <Eye className="w-4 h-4 text-[var(--text-secondary)]" />
-                            ) : (
-                              <EyeOff className="w-4 h-4 text-[#98A2B3]" />
-                            )}
-                          </button>
+                            <div
+                              onClick={() => toggleObject(obj.key)}
+                              className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer select-none"
+                            >
+                              <Icon className="w-5 h-5 shrink-0" />
+                              <span
+                                className={`text-[13px] font-medium transition-colors truncate ${
+                                  visible ? "text-[var(--text-primary)]" : "text-slate-400 opacity-60"
+                                }`}
+                              >
+                                {obj.label}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              {obj.hasSlider && (
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={1}
+                                  step={0.05}
+                                  value={visibility.planes_opacity ?? 0.8}
+                                  onChange={(e) => setPlanesOpacity(parseFloat(e.target.value))}
+                                  className="w-16 h-1.5 accent-[#F97316] bg-slate-700/60 rounded cursor-pointer"
+                                  title={`Planes Opacity: ${Math.round((visibility.planes_opacity ?? 0.8) * 100)}%`}
+                                />
+                              )}
+                              <button
+                                onClick={() => toggleObject(obj.key)}
+                                className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                                title={visible ? `Hide ${obj.label}` : `Show ${obj.label}`}
+                              >
+                                {visible ? (
+                                  <Eye className="w-4 h-4" />
+                                ) : (
+                                  <EyeOff className="w-4 h-4 text-slate-400" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Guides Section */}
+                <div className="border-t border-[var(--border-default)]">
+                  <div className="px-3 pt-3 pb-1">
+                    <button
+                      onClick={() => setGuidesOpen((v) => !v)}
+                      className="w-full flex items-center justify-between text-left group"
+                    >
+                      <div className="flex items-center gap-2 flex-1 mr-3">
+                        <span className="text-[13px] font-semibold text-[var(--text-secondary)]">Guides</span>
+                        <div className="h-[1px] flex-1 bg-[var(--border-default)]" />
+                      </div>
+                      {guidesOpen ? (
+                        <ChevronDown className="w-4 h-4 text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] transition-colors" />
+                      ) : (
+                        <ChevronRight className="w-4 h-4 text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] transition-colors" />
+                      )}
+                    </button>
+                  </div>
+                  {guidesOpen && (
+                    <div className="px-2 pb-2 space-y-0.5">
+                      {[
+                        { key: "clearance" as const, label: "Clearance", icon: ClearanceIcon },
+                        { key: "decoupling" as const, label: "Decoupling", icon: DecouplingIcon },
+                        { key: "diff_pairs" as const, label: "Differential Pairs", icon: DiffPairsIcon },
+                        { key: "ratlines" as const, label: "Ratlines", icon: RatlinesIcon },
+                        { key: "rulers" as const, label: "Rulers", icon: RulersIcon },
+                        { key: "grid" as const, label: "Background Grid", icon: BackgroundGridIcon },
+                      ].map((guide) => {
+                        const visible = visibility.guides ? visibility.guides[guide.key] : true;
+                        const Icon = guide.icon;
+                        return (
+                          <div
+                            key={guide.key}
+                            className="w-full flex items-center justify-between px-2.5 py-1 rounded-md hover:bg-[var(--bg-app)] transition-colors"
+                          >
+                            <div
+                              onClick={() => toggleGuide(guide.key)}
+                              className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer select-none"
+                            >
+                              <Icon className="w-5 h-5 shrink-0" />
+                              <span
+                                className={`text-[13px] font-medium transition-colors truncate ${
+                                  visible ? "text-[var(--text-primary)]" : "text-slate-400 opacity-60"
+                                }`}
+                              >
+                                {guide.label}
+                              </span>
+                            </div>
+
+                            <button
+                              onClick={() => toggleGuide(guide.key)}
+                              className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors shrink-0"
+                              title={visible ? `Hide ${guide.label}` : `Show ${guide.label}`}
+                            >
+                              {visible ? (
+                                <Eye className="w-4 h-4" />
+                              ) : (
+                                <EyeOff className="w-4 h-4 text-slate-400" />
+                              )}
+                            </button>
+                          </div>
                         );
                       })}
                     </div>
@@ -1336,12 +1292,11 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
               </div>
 
               {/* Reset View */}
-              <div className="p-4 border-t border-[var(--border-default)] shrink-0">
+              <div className="p-3 border-t border-[var(--border-default)] shrink-0">
                 <button
                   onClick={handleResetView}
-                  className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-[var(--bg-app)] hover:bg-[#E9EBEE] border border-[var(--border-default)] rounded-lg text-[13px] font-medium text-[var(--text-primary)] transition-colors"
+                  className="w-full flex items-center justify-center py-2 px-3 bg-[var(--bg-app)] hover:bg-[#E2E8F0] dark:hover:bg-slate-800 border border-[var(--border-default)] rounded-lg text-[13px] font-medium text-[var(--text-primary)] transition-colors shadow-sm"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
                   Reset View
                 </button>
               </div>

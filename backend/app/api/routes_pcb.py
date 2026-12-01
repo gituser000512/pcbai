@@ -61,6 +61,7 @@ async def _run_pcb(func, *args):
 class RouteRequest(BaseModel):
     max_passes: int = 10
     threads: int = 4
+<<<<<<< HEAD
     strategy: str = "Greedy"  # Greedy, Global, Hybrid
     # Native-router controls exposed by the advanced routing engine.
     selected_net_ids: Optional[List[int]] = None
@@ -70,12 +71,19 @@ class RouteRequest(BaseModel):
     dry_run: bool = False
     max_time_seconds: float = 120.0
     max_routes: int = 200
+=======
+    strategy: str = "Greedy"  # Greedy, balanced, quality, multi_seed
+    multi_seed: bool = False
+    allowed_layers: Optional[List[str]] = None
+    selected_net_ids: Optional[List[int]] = None
+    dry_run: bool = False
+>>>>>>> 5955671 (version 1.2)
 
 
 @router.post("/pcb/upload")
 async def upload_pcb(file: UploadFile = File(...)):
     """Upload a .kicad_pcb file, validate format, and initialize board record."""
-    if not file.filename.endswith(".kicad_pcb"):
+    if not file.filename.lower().endswith(".kicad_pcb"):
         raise HTTPException(status_code=400, detail="Invalid file type. Only .kicad_pcb files are supported.")
 
     content = await file.read()
@@ -112,13 +120,13 @@ async def upload_kicad_project(
 ):
     """Upload a complete KiCad project (.kicad_pcb + .kicad_pro + optional .kicad_sch/.kicad_dru) up to 100 MB."""
     max_total_bytes = 100 * 1024 * 1024
-    if not pcb_file.filename or not pcb_file.filename.endswith(".kicad_pcb"):
+    if not pcb_file.filename or not pcb_file.filename.lower().endswith(".kicad_pcb"):
         raise HTTPException(status_code=400, detail="A .kicad_pcb file is required.")
-    if mode == "project" and (pro_file is None or not pro_file.filename or not pro_file.filename.endswith(".kicad_pro")):
+    if mode == "project" and (pro_file is None or not pro_file.filename or not pro_file.filename.lower().endswith(".kicad_pro")):
         raise HTTPException(status_code=400, detail="A .kicad_pro file is required for Project Upload.")
-    if sch_file is not None and sch_file.filename and not sch_file.filename.endswith(".kicad_sch"):
+    if sch_file is not None and sch_file.filename and not sch_file.filename.lower().endswith(".kicad_sch"):
         raise HTTPException(status_code=400, detail="Schematic file must have a .kicad_sch extension.")
-    if dru_file is not None and dru_file.filename and not dru_file.filename.endswith(".kicad_dru"):
+    if dru_file is not None and dru_file.filename and not dru_file.filename.lower().endswith(".kicad_dru"):
         raise HTTPException(status_code=400, detail="Custom design rules file must have a .kicad_dru extension.")
 
     pcb_bytes = await pcb_file.read()
@@ -514,6 +522,7 @@ async def route_pcb(board_id: str, req: RouteRequest = RouteRequest()):
     setup_cfg = _get_or_init_setup(board_id)
 
     if True:  # Native deterministic routing is the sole routing engine
+        import time as _time
         import uuid as _uuid
         try:
             from app.pcb.routing.models import RouteConfig
@@ -525,6 +534,7 @@ async def route_pcb(board_id: str, req: RouteRequest = RouteRequest()):
         text = board_path.read_text(encoding="utf-8", errors="replace")
         board = PCBParser.from_string(text, filename=board_path.name)
         setup_cfg.apply_to_board(board)
+<<<<<<< HEAD
         selected_net_ids = getattr(req, "selected_net_ids", None)
         if req.region is not None and selected_net_ids is None:
             xmin, ymin, xmax, ymax = req.region
@@ -551,15 +561,192 @@ async def route_pcb(board_id: str, req: RouteRequest = RouteRequest()):
         solution_id = None
         if res.output_kicad_pcb and not getattr(req, "dry_run", False):
             solution_id = f"sol_{_uuid.uuid4().hex[:8]}"
+=======
+
+        prof = (getattr(req, "strategy", None) or setup_cfg.routing_strategy or "balanced").lower()
+        if prof in ("quick", "fast", "greedy"):
+            cfg = RouteConfig.from_profile("quick")
+        elif prof in ("quality", "deep", "optimal", "hybrid", "global"):
+            cfg = RouteConfig.from_profile("quality")
+        else:
+            cfg = RouteConfig.from_profile("balanced")
+
+        cfg.trace_width_mm = setup_cfg.track_width_mm
+        cfg.via_size_mm = setup_cfg.via_diameter_mm
+        cfg.via_drill_mm = setup_cfg.via_drill_mm
+        cfg.clearance_mm = setup_cfg.clearance_mm
+        cfg.edge_clearance_mm = setup_cfg.edge_clearance_mm
+        cfg.allowed_layers = getattr(req, "allowed_layers", None) or setup_cfg.allowed_layers
+        cfg.selected_net_ids = getattr(req, "selected_net_ids", None)
+        cfg.dry_run = getattr(req, "dry_run", False)
+
+        def _persist_solution(
+            out_text: str,
+            route_res: Any,
+            fail_list: List[Dict[str, Any]],
+            strat_label: str,
+            strat_desc: str = "",
+            is_winner: bool = True,
+            mtime_offset: float = 0.0,
+        ) -> tuple[str, Optional[Dict[str, Any]]]:
+            sid = f"sol_{_uuid.uuid4().hex[:8]}"
+>>>>>>> 5955671 (version 1.2)
             sol_dir = board_path.parent / "solutions"
             sol_dir.mkdir(parents=True, exist_ok=True)
-            sol_pcb = sol_dir / f"{solution_id}.kicad_pcb"
-            sol_pcb.write_text(res.output_kicad_pcb, encoding="utf-8")
+            sol_pcb = sol_dir / f"{sid}.kicad_pcb"
+            sol_pcb.write_text(out_text, encoding="utf-8")
+            meta_obj: Optional[Dict[str, Any]] = None
+            try:
+                routed_board = PCBParser.from_string(out_text, filename=sol_pcb.name)
+                comp = BoardComparator.compare(board, routed_board)
+                meta_obj = {
+                    "id": sid,
+                    "solution_id": sid,
+                    "board_id": board_id,
+                    "filename": sol_pcb.name,
+                    "status": "completed",
+                    "engine": "Native Deterministic Router",
+                    "strategy_name": strat_label,
+                    "strategy_description": strat_desc,
+                    "is_winner": is_winner,
+                    "created_at": _time.time() + mtime_offset,
+                    "kicad_pcb_path": str(sol_pcb),
+                    "routed_pcb_path": str(sol_pcb),
+                    "metrics": {
+                        "total_wire_length_mm": round(routed_board.total_track_length_mm, 2),
+                        "via_count": len(routed_board.vias),
+                        "completion_percentage": comp.completion_optimized,
+                        "unconnected_count": comp.unconnected_optimized,
+                        "drc_violation_count": comp.drc_violations_optimized,
+                        "execution_time_seconds": route_res.duration_seconds,
+                    },
+                    "improvements": {
+                        "wire_length_delta_mm": round(comp.total_track_length_delta_mm, 2),
+                        "unconnected_resolved": max(0, comp.unconnected_original - comp.unconnected_optimized),
+                        "drc_delta": comp.drc_violations_delta,
+                    },
+                    "recommendations": comp.recommendations,
+                    "failed_attempts": fail_list,
+                    "comparison": asdict(comp),
+                }
+                (sol_dir / f"{sid}.json").write_text(json.dumps(meta_obj, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+            return sid, meta_obj
+
+        def _extract_failures(route_res: Any) -> List[Dict[str, Any]]:
+            return [
+                {
+                    "net_id": a.net_id,
+                    "net_name": a.net_name,
+                    "from_ref": a.from_ref,
+                    "from_pad": a.from_pad,
+                    "to_ref": a.to_ref,
+                    "to_pad": a.to_pad,
+                    "reason": a.reason or "No valid DRC-compliant geometric path found",
+                }
+                for a in route_res.attempts
+                if not a.success
+            ]
+
+        use_multi_seed = getattr(req, "multi_seed", False) or prof in (
+            "multi_seed",
+            "optimal",
+            "deeppcb",
+            "tournament",
+        )
+        solution_id = None
+        sol_meta = None
+        revision_summaries: List[Dict[str, Any]] = []
+
+        if use_multi_seed:
+            try:
+                from app.pcb.routing.multi_seed import run_multi_seed_optimization
+            except ImportError:
+                from backend.app.pcb.routing.multi_seed import run_multi_seed_optimization
+
+            ms_opt = run_multi_seed_optimization(board, base_cfg=cfg, original_text=text)
+            res = ms_opt.winner.result
+            failed_attempts_list = _extract_failures(res)
+
+            if not getattr(req, "dry_run", False):
+                # Save secondary revisions slightly earlier so winner sorts newest/first
+                for rev_idx, cand in enumerate(reversed(ms_opt.candidates)):
+                    cand_out = cand.result.output_kicad_pcb or (text if cand.result.nets_still_incomplete == 0 else None)
+                    if not cand_out:
+                        continue
+                    cand_fails = _extract_failures(cand.result)
+                    sid, meta_obj = _persist_solution(
+                        cand_out,
+                        cand.result,
+                        cand_fails,
+                        strat_label=cand.strategy_name,
+                        strat_desc=cand.description,
+                        is_winner=cand.is_winner,
+                        mtime_offset=rev_idx * 0.01,
+                    )
+                    revision_summaries.append({
+                        "solution_id": sid,
+                        "strategy_name": cand.strategy_name,
+                        "is_winner": cand.is_winner,
+                        "completion_percentage": cand.completion_percentage,
+                        "via_count": cand.via_count,
+                        "wire_length_mm": cand.wire_length_mm,
+                        "drc_violation_count": cand.drc_violation_count,
+                    })
+                    if cand.is_winner:
+                        solution_id = sid
+                        sol_meta = meta_obj
+                revision_summaries.reverse()
+        else:
+            res = route_board(board, config=cfg, original_text=text)
+            failed_attempts_list = _extract_failures(res)
+            out_kicad = res.output_kicad_pcb or (text if res.nets_still_incomplete == 0 else None)
+            if out_kicad and not getattr(req, "dry_run", False):
+                solution_id, sol_meta = _persist_solution(
+                    out_kicad,
+                    res,
+                    failed_attempts_list,
+                    strat_label=cfg.strategy_name,
+                    strat_desc=f"Single-strategy routing ({prof})",
+                    is_winner=True,
+                )
+
+        # Register a completed job record in JobManager so /api/jobs/{job_id} works
+        job = JobManager.create_job(
+            board_id=board_id,
+            parameters={
+                "strategy": prof,
+                "max_passes": getattr(req, "max_passes", setup_cfg.max_passes),
+                "threads": getattr(req, "threads", setup_cfg.threads),
+            },
+        )
+        job.status = "COMPLETED"
+        job.progress = 100
+        job.solution_id = solution_id
+        if sol_meta and "metrics" in sol_meta:
+            job.metrics = sol_meta["metrics"]
+        job.logs.append(f"[{_time.strftime('%H:%M:%S')}] Routing complete: {res.tracks_generated} tracks and {res.vias_generated} vias generated.")
+        j_dir = StorageService.get_job_dir(job.job_id)
+        if j_dir:
+            JobManager._save_meta(job, j_dir)
+            if sol_meta:
+                (j_dir / "solution.json").write_text(json.dumps(sol_meta, indent=2), encoding="utf-8")
+
+        status_str = "completed"
+        if res.tracks_generated == 0 and res.nets_still_incomplete == 0:
+            msg_text = f"All {res.connectivity_after.get('total_nets', 0)} nets are already fully connected (ground/power nets are satisfied by copper zones). 0 new tracks required."
+        else:
+            msg_text = f"Routing complete: {res.tracks_generated} tracks and {res.vias_generated} vias generated."
 
         return {
+            "job_id": job.job_id,
+            "id": job.job_id,
             "board_id": board_id,
             "solution_id": solution_id,
-            "status": "completed" if res.nets_still_incomplete == 0 else "partially_completed",
+            "status": status_str,
+            "phase": "COMPLETED",
+            "progress_percentage": 100,
             "routes_attempted": res.routes_attempted,
             "routes_succeeded": res.routes_succeeded,
             "routes_failed": res.routes_failed,
@@ -571,7 +758,21 @@ async def route_pcb(board_id: str, req: RouteRequest = RouteRequest()):
             "connectivity_after": res.connectivity_after,
             "validation_errors": res.validation_errors,
             "warnings": res.warnings,
+            "failed_attempts": failed_attempts_list,
+            "revisions": revision_summaries,
+            "winner_strategy": sol_meta.get("strategy_name") if sol_meta else cfg.strategy_name,
             "duration_seconds": res.duration_seconds,
+            "solution": sol_meta,
+            "job": {
+                "id": job.job_id,
+                "job_id": job.job_id,
+                "board_id": board_id,
+                "status": "completed",
+                "progress_percentage": 100,
+                "solution_id": solution_id,
+                "metrics": sol_meta.get("metrics") if sol_meta else {},
+            },
+            "message": msg_text,
         }
 
     job = JobManager.create_job(
@@ -643,67 +844,137 @@ async def get_board_metrics(board_id: str):
     }
 
 
+def _resolve_solution_pcb_path(board_id: Optional[str], solution_id: str) -> Optional[Path]:
+    """Find the .kicad_pcb file for a given solution_id across all storage locations."""
+    if not solution_id:
+        return None
+
+    # 1. Direct board solutions folder
+    if board_id:
+        board_path = StorageService.get_board_path(board_id)
+        if board_path and board_path.is_file():
+            cand = board_path.parent / "solutions" / f"{solution_id}.kicad_pcb"
+            if cand.is_file():
+                return cand
+
+    # 2. Uploads dir and alt uploads dir
+    for search_dir in (StorageService.UPLOADS_DIR, getattr(StorageService, "_ALT_UPLOADS_DIR", None)):
+        if search_dir and search_dir.is_dir():
+            for p in search_dir.glob(f"*/solutions/{solution_id}.kicad_pcb"):
+                if p.is_file():
+                    return p
+
+    # 3. JOBS_DIR solution.json
+    if StorageService.JOBS_DIR.is_dir():
+        for j_dir in StorageService.JOBS_DIR.iterdir():
+            sol_file = j_dir / "solution.json"
+            if sol_file.is_file():
+                try:
+                    data = json.loads(sol_file.read_text(encoding="utf-8"))
+                    if data.get("solution_id") == solution_id or data.get("id") == solution_id:
+                        routed_pcb = data.get("routed_pcb_path") or data.get("kicad_pcb_path")
+                        if routed_pcb and Path(routed_pcb).is_file():
+                            return Path(routed_pcb)
+                except Exception:
+                    pass
+    return None
+
+
 @router.get("/pcb/{board_id}/solutions")
 async def get_board_solutions(board_id: str):
     """List all generated solutions and routing candidates for a given board."""
     solutions = []
     seen_ids = set()
-    for j_dir in StorageService.JOBS_DIR.iterdir():
-        sol_file = j_dir / "solution.json"
-        if sol_file.is_file():
-            try:
-                data = json.loads(sol_file.read_text(encoding="utf-8"))
-                if data.get("board_id") == board_id:
-                    sid = data.get("id") or data.get("solution_id")
-                    if sid:
-                        seen_ids.add(sid)
-                    solutions.append(data)
-            except Exception:
-                pass
+
+    # Check companion solutions folder
     board_path = StorageService.get_board_path(board_id)
     if board_path and board_path.is_file():
         sol_dir = board_path.parent / "solutions"
         if sol_dir.is_dir():
-            for sol_pcb in sorted(sol_dir.glob("*.kicad_pcb")):
+            for sol_pcb in sorted(sol_dir.glob("*.kicad_pcb"), key=lambda p: p.stat().st_mtime, reverse=True):
                 sid = sol_pcb.stem
-                if sid not in seen_ids:
-                    seen_ids.add(sid)
+                if sid in seen_ids:
+                    continue
+                seen_ids.add(sid)
+
+                meta_file = sol_dir / f"{sid}.json"
+                if meta_file.is_file():
+                    try:
+                        sol_data = json.loads(meta_file.read_text(encoding="utf-8"))
+                        solutions.append(sol_data)
+                        continue
+                    except Exception:
+                        pass
+
+                # Fallback: compute basic metrics from the routed file
+                try:
+                    b_sol = PCBParser.from_file(sol_pcb)
+                    drc_sol = DRCEngine.check_board(b_sol)
+                    comp_pct = 100.0 if not drc_sol.unrouted_connections else round(
+                        max(0.0, 100.0 * (1.0 - len(drc_sol.unrouted_connections) / max(1, len(b_sol.nets)))), 1
+                    )
                     solutions.append({
                         "id": sid,
                         "solution_id": sid,
                         "board_id": board_id,
                         "status": "completed",
-                        "engine": "deterministic",
+                        "engine": "Native Deterministic Router",
+                        "created_at": sol_pcb.stat().st_mtime,
                         "kicad_pcb_path": str(sol_pcb),
+                        "routed_pcb_path": str(sol_pcb),
+                        "metrics": {
+                            "total_wire_length_mm": round(b_sol.total_track_length_mm, 2),
+                            "via_count": len(b_sol.vias),
+                            "completion_percentage": comp_pct,
+                            "unconnected_count": len(drc_sol.unrouted_connections),
+                            "drc_violation_count": drc_sol.total_violations,
+                        },
+                        "recommendations": (
+                            [f"{len(drc_sol.unrouted_connections)} airwires remain unrouted."]
+                            if drc_sol.unrouted_connections
+                            else ["All routed nets are electrically sound."]
+                        ),
                     })
+                except Exception:
+                    solutions.append({
+                        "id": sid,
+                        "solution_id": sid,
+                        "board_id": board_id,
+                        "status": "completed",
+                        "engine": "Native Deterministic Router",
+                        "created_at": sol_pcb.stat().st_mtime,
+                        "kicad_pcb_path": str(sol_pcb),
+                        "routed_pcb_path": str(sol_pcb),
+                    })
+
+    # Also check JOBS_DIR
+    if StorageService.JOBS_DIR.is_dir():
+        for j_dir in StorageService.JOBS_DIR.iterdir():
+            sol_file = j_dir / "solution.json"
+            if sol_file.is_file():
+                try:
+                    data = json.loads(sol_file.read_text(encoding="utf-8"))
+                    if data.get("board_id") == board_id:
+                        sid = data.get("id") or data.get("solution_id")
+                        if sid and sid not in seen_ids:
+                            seen_ids.add(sid)
+                            solutions.append(data)
+                except Exception:
+                    pass
+
     return {"board_id": board_id, "solutions": solutions}
 
 
 @router.get("/solutions/{solution_id}/download")
 async def download_solution_pcb(solution_id: str):
     """Download the generated routed .kicad_pcb file."""
-    for j_dir in StorageService.JOBS_DIR.iterdir():
-        sol_file = j_dir / "solution.json"
-        if sol_file.is_file():
-            try:
-                data = json.loads(sol_file.read_text(encoding="utf-8"))
-                if data.get("solution_id") == solution_id:
-                    pcb_path = Path(data["routed_pcb_path"])
-                    if pcb_path.is_file():
-                        return FileResponse(
-                            path=str(pcb_path),
-                            filename=pcb_path.name,
-                            media_type="application/octet-stream",
-                        )
-            except Exception:
-                pass
-    for sol_pcb in StorageService.UPLOADS_DIR.glob(f"*/solutions/{solution_id}.kicad_pcb"):
-        if sol_pcb.is_file():
-            return FileResponse(
-                path=str(sol_pcb),
-                filename=sol_pcb.name,
-                media_type="application/octet-stream",
-            )
+    pcb_path = _resolve_solution_pcb_path(board_id=None, solution_id=solution_id)
+    if pcb_path and pcb_path.is_file():
+        return FileResponse(
+            path=str(pcb_path),
+            filename=pcb_path.name,
+            media_type="application/octet-stream",
+        )
     raise HTTPException(status_code=404, detail="Solution file not found")
 
 
@@ -716,18 +987,9 @@ async def get_board_connectivity(board_id: str, solution_id: Optional[str] = Non
 
     target_path = board_path
     if solution_id:
-        for j_dir in StorageService.JOBS_DIR.iterdir():
-            sol_file = j_dir / "solution.json"
-            if sol_file.is_file():
-                try:
-                    data = json.loads(sol_file.read_text(encoding="utf-8"))
-                    if data.get("solution_id") == solution_id:
-                        cand = Path(data["routed_pcb_path"])
-                        if cand.is_file():
-                            target_path = cand
-                            break
-                except Exception:
-                    pass
+        cand = _resolve_solution_pcb_path(board_id=board_id, solution_id=solution_id)
+        if cand and cand.is_file():
+            target_path = cand
 
     try:
         from app.pcb.connectivity import analyze_board_connectivity
@@ -756,16 +1018,7 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
     """
     board_path = None
     if solution_id:
-        for j_dir in StorageService.JOBS_DIR.iterdir():
-            sol_file = j_dir / "solution.json"
-            if sol_file.is_file():
-                try:
-                    data = json.loads(sol_file.read_text(encoding="utf-8"))
-                    if data.get("solution_id") == solution_id:
-                        board_path = Path(data["routed_pcb_path"])
-                        break
-                except Exception:
-                    pass
+        board_path = _resolve_solution_pcb_path(board_id=board_id, solution_id=solution_id)
 
     if not board_path:
         board_path = StorageService.get_board_path(board_id)
@@ -787,6 +1040,7 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
             "height": p.height_mm,
             "drill": p.drill_mm,
             "shape": p.shape,
+            "rotation": getattr(p, "rotation_deg", 0.0),
             "layers": p.layers,
             "net_code": p.net_code,
             "net_name": p.net_name,
@@ -821,6 +1075,34 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
 
     airwires_data = [asdict(u) for u in drc.unrouted_connections]
 
+    zones_data = [
+        {
+            "net_code": z.net_code,
+            "net_name": z.net_name,
+            "layers": z.layers,
+            "polygons": [
+                {
+                    "layer": zp.layer,
+                    "points": zp.points,
+                    "holes": zp.holes,
+                }
+                for zp in z.filled_polygons
+            ],
+        }
+        for z in getattr(b, "zones", [])
+        if not z.is_keepout and z.filled_polygons
+    ]
+
+    keepouts_data = [
+        {
+            "layers": z.layers,
+            "outline": z.outline,
+            "keepout_rules": z.keepout_rules,
+        }
+        for z in getattr(b, "zones", [])
+        if z.is_keepout
+    ]
+
     return {
         "board_id": board_id,
         "is_optimized": bool(solution_id),
@@ -838,4 +1120,145 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
         "tracks": tracks_data,
         "vias": vias_data,
         "airwires": airwires_data,
+        "zones": zones_data,
+        "keepouts": keepouts_data,
+    }
+
+
+@router.get("/pcb/{board_id}/issues")
+async def get_pcb_issues(board_id: str, solution_id: Optional[str] = Query(None)):
+    """Run unified DRC (geometric + kicad-cli if available) and classify Auto-Fix vs Manual-Fix issues."""
+    board_path = StorageService.get_board_path(board_id)
+    if not board_path or not board_path.is_file():
+        raise HTTPException(status_code=404, detail="Board not found")
+
+    target_path = board_path
+    failed_attempts: Optional[List[Dict[str, Any]]] = None
+    if solution_id:
+        sol_cand = _resolve_solution_pcb_path(board_id=board_id, solution_id=solution_id)
+        if sol_cand and sol_cand.is_file():
+            target_path = sol_cand
+            meta_json = sol_cand.with_suffix(".json")
+            if meta_json.is_file():
+                try:
+                    meta_data = json.loads(meta_json.read_text(encoding="utf-8"))
+                    failed_attempts = meta_data.get("failed_attempts")
+                except Exception:
+                    pass
+
+    try:
+        from app.pcb.autofix import PCBIssueAnalyzer
+    except ImportError:
+        from backend.app.pcb.autofix import PCBIssueAnalyzer
+
+    board = await _parse_board(target_path)
+    setup_cfg = _get_or_init_setup(board_id)
+    setup_cfg.apply_to_board(board)
+    result = await _run_pcb(PCBIssueAnalyzer.analyze, board, str(target_path), failed_attempts)
+    return {
+        "board_id": board_id,
+        "solution_id": solution_id,
+        **result,
+    }
+
+
+class AutoFixRequest(BaseModel):
+    solution_id: Optional[str] = None
+    allowed_layers: Optional[List[str]] = None
+
+
+@router.post("/pcb/{board_id}/autofix")
+async def autofix_pcb(board_id: str, req: AutoFixRequest = AutoFixRequest()):
+    """Apply deterministic Auto-Fixes (multi-seed routing + cleanup) and save downloadable .kicad_pcb revision."""
+    import time as _time
+    import uuid as _uuid
+
+    board_path = StorageService.get_board_path(board_id)
+    if not board_path or not board_path.is_file():
+        raise HTTPException(status_code=404, detail="Board not found")
+
+    target_path = board_path
+    if req.solution_id:
+        sol_cand = _resolve_solution_pcb_path(board_id=board_id, solution_id=req.solution_id)
+        if sol_cand and sol_cand.is_file():
+            target_path = sol_cand
+
+    try:
+        from app.pcb.autofix import AutoFixEngine
+        from app.pcb.routing.models import RouteConfig
+    except ImportError:
+        from backend.app.pcb.autofix import AutoFixEngine
+        from backend.app.pcb.routing.models import RouteConfig
+
+    text = target_path.read_text(encoding="utf-8", errors="replace")
+    board = PCBParser.from_string(text, filename=target_path.name)
+    setup_cfg = _get_or_init_setup(board_id)
+    setup_cfg.apply_to_board(board)
+
+    cfg = RouteConfig.from_profile("quality")
+    cfg.trace_width_mm = setup_cfg.track_width_mm
+    cfg.clearance_mm = setup_cfg.clearance_mm
+    cfg.via_size_mm = setup_cfg.via_diameter_mm
+    cfg.via_drill_mm = setup_cfg.via_drill_mm
+    cfg.edge_clearance_mm = setup_cfg.edge_clearance_mm
+    cfg.allowed_layers = req.allowed_layers or setup_cfg.allowed_layers
+
+    fix_res = AutoFixEngine.apply_auto_fixes(board, text, base_cfg=cfg)
+    updated_text = fix_res.get("updated_kicad_pcb") or text
+
+    sol_id = f"sol_{_uuid.uuid4().hex[:8]}"
+    sol_dir = board_path.parent / "solutions"
+    sol_dir.mkdir(parents=True, exist_ok=True)
+    sol_pcb = sol_dir / f"{sol_id}.kicad_pcb"
+    sol_pcb.write_text(updated_text, encoding="utf-8")
+
+    orig_board = PCBParser.from_file(board_path)
+    fixed_board = PCBParser.from_string(updated_text, filename=sol_pcb.name)
+    comp = BoardComparator.compare(orig_board, fixed_board)
+
+    sol_meta = {
+        "id": sol_id,
+        "solution_id": sol_id,
+        "board_id": board_id,
+        "filename": sol_pcb.name,
+        "status": "completed",
+        "engine": "Native Auto-Fix Engine",
+        "strategy_name": f"auto_fix ({fix_res.get('winner_strategy', 'multi_seed')})",
+        "strategy_description": "; ".join(fix_res.get("actions_taken", [])),
+        "is_winner": True,
+        "created_at": _time.time(),
+        "kicad_pcb_path": str(sol_pcb),
+        "routed_pcb_path": str(sol_pcb),
+        "metrics": {
+            "total_wire_length_mm": round(fixed_board.total_track_length_mm, 2),
+            "via_count": len(fixed_board.vias),
+            "completion_percentage": comp.completion_optimized,
+            "unconnected_count": comp.unconnected_optimized,
+            "drc_violation_count": comp.drc_violations_optimized,
+            "execution_time_seconds": 0.0,
+        },
+        "improvements": {
+            "wire_length_delta_mm": round(comp.total_track_length_delta_mm, 2),
+            "unconnected_resolved": max(0, comp.unconnected_original - comp.unconnected_optimized),
+            "drc_delta": comp.drc_violations_delta,
+        },
+        "recommendations": comp.recommendations,
+        "failed_attempts": fix_res.get("failed_attempts", []),
+        "comparison": asdict(comp),
+    }
+    (sol_dir / f"{sol_id}.json").write_text(json.dumps(sol_meta, indent=2), encoding="utf-8")
+
+    return {
+        "status": "completed",
+        "board_id": board_id,
+        "solution_id": sol_id,
+        "download_url": f"/api/solutions/{sol_id}/download",
+        "fixed": fix_res.get("fixed", False),
+        "actions_taken": fix_res.get("actions_taken", []),
+        "before_metrics": fix_res.get("before_metrics", {}),
+        "after_metrics": fix_res.get("after_metrics", {}),
+        "remaining_issues": fix_res.get("remaining_issues", []),
+        "failed_attempts": fix_res.get("failed_attempts", []),
+        "winner_strategy": fix_res.get("winner_strategy", "multi_seed"),
+        "solution": sol_meta,
     }

@@ -22,6 +22,11 @@ class RouteConfig:
     max_routes: int = 200
     enable_ripup: bool = True
     max_ripups: int = 20
+    pathfinder_max_passes: int = 1
+    layer_bias: Optional[Dict[str, str]] = None
+    non_preferred_dir_penalty: float = 0.75
+    adaptive_width_fallback: bool = True
+    strategy_name: str = "balanced"
     dry_run: bool = False
     rule_manager: Optional[Any] = None
     protected_net_names: Optional[List[str]] = None
@@ -30,9 +35,9 @@ class RouteConfig:
     def from_profile(cls, profile: str = "balanced", **overrides: Any) -> "RouteConfig":
         """Create a RouteConfig from a named routing profile ('quick', 'balanced', 'quality')."""
         profiles = {
-            "quick": {"max_time_seconds": 20.0, "max_work_budget": 2_000_000, "max_routes": 200, "max_ripups": 10},
-            "balanced": {"max_time_seconds": 60.0, "max_work_budget": 6_000_000, "max_routes": 400, "max_ripups": 25},
-            "quality": {"max_time_seconds": 120.0, "max_work_budget": 12_000_000, "max_routes": 800, "max_ripups": 50},
+            "quick": {"max_time_seconds": 20.0, "max_work_budget": 2_000_000, "max_routes": 200, "max_ripups": 10, "pathfinder_max_passes": 1},
+            "balanced": {"max_time_seconds": 60.0, "max_work_budget": 6_000_000, "max_routes": 400, "max_ripups": 25, "pathfinder_max_passes": 3},
+            "quality": {"max_time_seconds": 120.0, "max_work_budget": 12_000_000, "max_routes": 800, "max_ripups": 50, "pathfinder_max_passes": 4},
         }
         base = dict(profiles.get(profile.lower(), profiles["balanced"]))
         base.update({k: v for k, v in overrides.items() if v is not None})
@@ -70,6 +75,7 @@ class RouteResult:
     duration_seconds: float = 0.0
     work_used: int = 0
     termination_reason: str = "completed"
+    strategy_name: str = "balanced"
     net_order_log: List[Dict[str, Any]] = field(default_factory=list)
     output_kicad_pcb: Optional[str] = None
     grid_rebuild_count: int = 0

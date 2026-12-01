@@ -146,6 +146,180 @@ def _pad_end_escape_candidates(
     return results
 
 
+def _axial_escape_candidates(
+    board: PCBBoard,
+    grid: RoutingGrid,
+    pad: Pad,
+    net_code: int,
+    pad_layers: List[str],
+    trace_width_mm: float,
+    clearance_mm: float,
+    edge_clearance_mm: float,
+) -> List[EscapeCandidate]:
+    """Generate straight centerline escape candidates along pad axes into passable grid cells."""
+    rot = getattr(pad, "angle_deg", getattr(pad, "rotation_deg", 0.0)) or 0.0
+    rad = math.radians(-rot)
+    cos_a = math.cos(rad)
+    sin_a = math.sin(rad)
+
+    inflate = clearance_mm + trace_width_mm / 2.0
+    axes = [
+        (cos_a, sin_a, pad.width_mm / 2.0),
+        (-cos_a, -sin_a, pad.width_mm / 2.0),
+        (-sin_a, cos_a, pad.height_mm / 2.0),
+        (sin_a, -cos_a, pad.height_mm / 2.0),
+    ]
+
+    results: List[EscapeCandidate] = []
+    seen_pts: set[Tuple[str, int, int]] = set()
+
+    for ux, uy, half_ext in axes:
+        for extra in (0.10, 0.35, 0.65):
+            dist = half_ext + inflate + extra
+            tx = pad.x_mm + ux * dist
+            ty = pad.y_mm + uy * dist
+            gx_c, gy_c = grid.to_grid(tx, ty)
+
+            nearby: List[Tuple[float, int, int]] = []
+            for dx in range(-2, 3):
+                for dy in range(-2, 3):
+                    gx, gy = gx_c + dx, gy_c + dy
+                    wx, wy = grid.to_world(gx, gy)
+                    nearby.append((math.hypot(wx - tx, wy - ty), gx, gy))
+            nearby.sort(key=lambda item: item[0])
+
+            for _, gx, gy in nearby[:6]:
+                wx, wy = grid.to_world(gx, gy)
+                for lyr in pad_layers:
+                    li = grid.layer_to_idx[lyr]
+                    if not grid.is_passable(li, gx, gy, net_code):
+                        continue
+                    if (lyr, gx, gy) in seen_pts:
+                        continue
+                    seen_pts.add((lyr, gx, gy))
+
+                    segs: List[TrackSegment] = []
+                    if math.hypot(wx - tx, wy - ty) < 0.02:
+                        segs.append(
+                            TrackSegment(
+                                x1_mm=pad.x_mm,
+                                y1_mm=pad.y_mm,
+                                x2_mm=wx,
+                                y2_mm=wy,
+                                width_mm=trace_width_mm,
+                                layer=lyr,
+                                net_code=net_code,
+                                uuid=str(uuid.uuid4()),
+                            )
+                        )
+                    else:
+                        segs.append(
+                            TrackSegment(
+                                x1_mm=pad.x_mm,
+                                y1_mm=pad.y_mm,
+                                x2_mm=tx,
+                                y2_mm=ty,
+                                width_mm=trace_width_mm,
+                                layer=lyr,
+                                net_code=net_code,
+                                uuid=str(uuid.uuid4()),
+                            )
+                        )
+                        segs.append(
+                            TrackSegment(
+                                x1_mm=tx,
+                                y1_mm=ty,
+                                x2_mm=wx,
+                                y2_mm=wy,
+                                width_mm=trace_width_mm,
+                                layer=lyr,
+                                net_code=net_code,
+                                uuid=str(uuid.uuid4()),
+                            )
+                        )
+
+                    ok, _ = validate_route(
+                        board,
+                        segs,
+                        [],
+                        net_code,
+                        clearance_mm=clearance_mm,
+                        edge_clearance_mm=edge_clearance_mm,
+                    )
+                    if ok:
+                        score = sum(
+                            math.hypot(s.x2_mm - s.x1_mm, s.y2_mm - s.y1_mm) for s in segs
+                        )
+                        results.append(
+                            EscapeCandidate(layer=lyr, wx=wx, wy=wy, tracks=segs, score=score)
+                        )
+                        break
+
+    return results
+
+
+def _pad_local_offsets(pad: Pad, wx: float, wy: float) -> Tuple[float, float]:
+    """Transform world point (wx, wy) into pad-local (|lx|, |ly|)."""
+    rot = getattr(pad, "angle_deg", getattr(pad, "rotation_deg", 0.0)) or 0.0
+    rad = math.radians(-rot)
+    cos_a = math.cos(rad)
+    sin_a = math.sin(rad)
+    dx = wx - pad.x_mm
+    dy = wy - pad.y_mm
+    lx = dx * cos_a + dy * sin_a
+    ly = -dx * sin_a + dy * cos_a
+    return abs(lx), abs(ly)
+
+
+def _is_inside_pad(pad: Pad, wx: float, wy: float) -> bool:
+    """Return True if world point (wx, wy) falls inside the pad's own copper rectangle."""
+    lx, ly = _pad_local_offsets(pad, wx, wy)
+    return lx <= (pad.width_mm / 2.0 + 0.02) and ly <= (pad.height_mm / 2.0 + 0.02)
+
+
+def _diversify_candidates(
+    candidates: List[EscapeCandidate],
+    pad: Pad,
+    max_candidates: int,
+    inflate_mm: float = 0.30,
+) -> List[EscapeCandidate]:
+    """Order candidates so true exterior escapes across all directions (N/S/E/W) are represented early."""
+    if len(candidates) <= 1:
+        return candidates[:max_candidates]
+
+    def _sort_key(item: EscapeCandidate) -> Tuple[int, float, str, float, float]:
+        lx, ly = _pad_local_offsets(pad, item.wx, item.wy)
+        inside_copper = lx <= (pad.width_mm / 2.0 + 0.02) and ly <= (pad.height_mm / 2.0 + 0.02)
+        inside_clearance = lx <= (pad.width_mm / 2.0 + inflate_mm - 0.05) and ly <= (pad.height_mm / 2.0 + inflate_mm - 0.05)
+        tier = 2 if inside_copper else (1 if inside_clearance else 0)
+        return (tier, item.score, item.layer, item.wx, item.wy)
+
+    buckets: dict[int, List[EscapeCandidate]] = {0: [], 1: [], 2: [], 3: []}
+    for c in sorted(candidates, key=_sort_key):
+        angle = math.atan2(c.wy - pad.y_mm, c.wx - pad.x_mm)
+        b = int(round(angle / (math.pi / 2.0))) % 4
+        buckets[b].append(c)
+
+    ordered: List[EscapeCandidate] = []
+    bucket_keys = sorted(
+        buckets.keys(),
+        key=lambda k: _sort_key(buckets[k][0]) if buckets[k] else (999.0, float("inf"), "", 0.0, 0.0),
+    )
+    idx = 0
+    while len(ordered) < max_candidates:
+        added = False
+        for k in bucket_keys:
+            if idx < len(buckets[k]):
+                ordered.append(buckets[k][idx])
+                added = True
+                if len(ordered) >= max_candidates:
+                    break
+        if not added:
+            break
+        idx += 1
+    return ordered
+
+
 def generate_escape_candidates(
     board: PCBBoard,
     grid: RoutingGrid,
@@ -166,11 +340,26 @@ def generate_escape_candidates(
         return []
 
     gx0, gy0 = grid.to_grid(pad.x_mm, pad.y_mm)
-    candidates: List[EscapeCandidate] = []
-    seen_pts: set[Tuple[str, int, int]] = set()
+    candidates: List[EscapeCandidate] = _axial_escape_candidates(
+        board,
+        grid,
+        pad,
+        net_code,
+        pad_layers,
+        trace_width_mm=trace_width_mm,
+        clearance_mm=clearance_mm,
+        edge_clearance_mm=edge_clearance_mm,
+    )
+    seen_pts: set[Tuple[str, int, int]] = {
+        (c.layer, *grid.to_grid(c.wx, c.wy)) for c in candidates
+    }
 
-    # Search concentric rings around the pad center (radius 1..3 grid cells)
-    for radius in (1, 2, 3):
+    max_half = max(pad.width_mm, pad.height_mm) / 2.0
+    min_escape_r = max(3, int(math.ceil((max_half + clearance_mm + trace_width_mm) / max(grid.res, 1e-4))) + 1)
+    max_r = min(10, max(3, min_escape_r))
+
+    # Search concentric rings around the pad center
+    for radius in range(1, max_r + 1):
         for dx in range(-radius, radius + 1):
             for dy in range(-radius, radius + 1):
                 if max(abs(dx), abs(dy)) != radius:
@@ -225,13 +414,14 @@ def generate_escape_candidates(
                                 candidates.append(EscapeCandidate(layer=lyr, wx=wx, wy=wy, tracks=[t1, t2], score=dist))
                                 break
 
-                if len(candidates) >= max_candidates * 2:
+                if len(candidates) >= max_candidates * 3:
                     break
-            if len(candidates) >= max_candidates * 2:
+            if len(candidates) >= max_candidates * 3:
                 break
-        if len(candidates) >= max_candidates:
+        if len(candidates) >= max_candidates * 2:
             break
 
+<<<<<<< HEAD
     # 3. Pad-end & via escape if concentric ring search found nothing
     if not candidates:
         widths_to_try = [trace_width_mm]
@@ -262,6 +452,20 @@ def generate_escape_candidates(
 
     candidates.sort(key=lambda c: (c.score, c.layer, c.wx, c.wy))
     return candidates[:max_candidates]
+=======
+    if not candidates:
+        candidates = _local_fine_escape(
+            board, grid, pad, net_code, pad_layers,
+            trace_width_mm=trace_width_mm, clearance_mm=clearance_mm,
+            edge_clearance_mm=edge_clearance_mm, max_candidates=max_candidates,
+        )
+    return _diversify_candidates(
+        candidates,
+        pad,
+        max_candidates,
+        inflate_mm=clearance_mm + trace_width_mm / 2.0,
+    )
+>>>>>>> 5955671 (version 1.2)
 
 
 def _local_fine_escape(

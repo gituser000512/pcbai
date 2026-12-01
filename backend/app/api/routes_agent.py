@@ -40,10 +40,10 @@ async def assistant_chat(req: ChatRequest):
     """Cooper/NEXUS conversational interface (General Engineering Mode or Project-Aware Mode)."""
     try:
         from app.agents.cooper_engine.agent import CooperOrchestrator
-        from app.ai.base import AIError
+        from app.ai.base import AIError, ConfigurationError, ProviderError
     except ImportError:
         from backend.app.agents.cooper_engine.agent import CooperOrchestrator
-        from backend.app.ai.base import AIError
+        from backend.app.ai.base import AIError, ConfigurationError, ProviderError
     # Use singleton orchestrator so conversation & approval state persists across requests
     if not hasattr(assistant_chat, "_orchestrator"):
         assistant_chat._orchestrator = CooperOrchestrator()
@@ -58,8 +58,15 @@ async def assistant_chat(req: ChatRequest):
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    except AIError as exc:
+    except ProviderError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
+    except (ConfigurationError, AIError):
+        return assistant_chat._orchestrator.handle_deterministic_fallback(
+            board_id=req.board_id,
+            message=req.message,
+            conversation_id=req.conversation_id,
+            solution_id=req.solution_id,
+        )
 
 
 @router.post("/pipeline")

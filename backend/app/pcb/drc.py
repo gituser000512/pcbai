@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import networkx as nx
+from shapely.affinity import rotate as shapely_rotate
 from shapely.geometry import box, LineString, Point, Polygon
 from shapely.strtree import STRtree
 try:
@@ -32,6 +33,21 @@ try:
     from app.pcb.parser import PCBBoard, Pad, TrackSegment, Via
 except ImportError:
     from backend.app.pcb.parser import PCBBoard, Pad, TrackSegment, Via
+
+
+def _pad_polygon(pad: Pad) -> Polygon:
+    """Build exact Shapely copper polygon for a pad respecting shape and rotation."""
+    w = max(pad.width_mm, 1e-4)
+    h = max(pad.height_mm, 1e-4)
+    shape = (pad.shape or "rect").lower()
+    if shape == "circle" or (shape == "oval" and abs(w - h) < 1e-4):
+        return Point(pad.x_mm, pad.y_mm).buffer(max(w, h) / 2.0, quad_segs=16)
+
+    poly = box(pad.x_mm - w / 2.0, pad.y_mm - h / 2.0, pad.x_mm + w / 2.0, pad.y_mm + h / 2.0)
+    rot = getattr(pad, "angle_deg", getattr(pad, "rotation_deg", 0.0))
+    if rot:
+        poly = shapely_rotate(poly, -rot, origin=(pad.x_mm, pad.y_mm))
+    return poly
 
 
 @dataclass
@@ -143,143 +159,40 @@ class DRCEngine:
         unrouted_out: List[UnroutedConnection],
         violations_out: List[DRCViolation],
     ) -> None:
-        """Build graph per net to detect unrouted or disjoint connections."""
-        for code, net in board.nets.items():
-            if code == 0:
-                continue
+        """Analyze copper connectivity (pads, tracks, vias, and copper zones) to detect unrouted connections."""
+        try:
+            from app.pcb.connectivity import analyze_board_connectivity
+        except ImportError:
+            from backend.app.pcb.connectivity import analyze_board_connectivity
 
-            net_pads = [p for p in board.pads if p.net_code == code]
-            if len(net_pads) <= 1:
-                continue
-
-            net_tracks = [t for t in board.tracks if t.net_code == code]
-            net_vias = [v for v in board.vias if v.net_code == code]
-
-            if not net_tracks and not net_vias:
-                # Completely unrouted net: generate ratsnest between consecutive pads (minimum spanning or sequential)
-                for i in range(len(net_pads) - 1):
-                    p1 = net_pads[i]
-                    p2 = net_pads[i + 1]
-                    dist = math.hypot(p2.x_mm - p1.x_mm, p2.y_mm - p1.y_mm)
-                    unrouted_out.append(
-                        UnroutedConnection(
-                            net_code=code,
-                            net_name=net.name,
-                            from_ref=p1.footprint_ref,
-                            from_pad=p1.pad_id,
-                            from_x=p1.x_mm,
-                            from_y=p1.y_mm,
-                            to_ref=p2.footprint_ref,
-                            to_pad=p2.pad_id,
-                            to_x=p2.x_mm,
-                            to_y=p2.y_mm,
-                            length_mm=round(dist, 3),
-                        )
-                    )
-                    violations_out.append(
-                        DRCViolation(
-                            rule_type="unconnected",
-                            severity="error",
-                            description=f"Net {net.name}: Unconnected pad {p1.footprint_ref}.{p1.pad_id} to {p2.footprint_ref}.{p2.pad_id}",
-                            net_a=net.name,
-                            x_mm=round((p1.x_mm + p2.x_mm) / 2.0, 3),
-                            y_mm=round((p1.y_mm + p2.y_mm) / 2.0, 3),
-                            actual_value=round(dist, 3),
-                        )
-                    )
-                continue
-
-            # Build connectivity graph with snap tolerance
-            G = nx.Graph()
-            tol = 0.1  # 0.1mm tolerance for connecting pad / track / via endpoints
-
-            def get_node(x: float, y: float, layer: str) -> str:
-                # Discretize point to 0.05 mm grid
-                gx = round(x / 0.05) * 0.05
-                gy = round(y / 0.05) * 0.05
-                return f"{layer}:{gx:.2f}:{gy:.2f}"
-
-            # Add pads
-            pad_nodes: List[Tuple[Pad, str]] = []
-            for p in net_pads:
-                for lay in p.layers:
-                    if lay.endswith(".Cu"):
-                        n_id = get_node(p.x_mm, p.y_mm, lay)
-                        pad_nodes.append((p, n_id))
-                        G.add_node(n_id, is_pad=True, pad=p)
-
-            # Add tracks
-            for t in net_tracks:
-                n1 = get_node(t.x1_mm, t.y1_mm, t.layer)
-                n2 = get_node(t.x2_mm, t.y2_mm, t.layer)
-                G.add_edge(n1, n2, weight=t.length_mm)
-
-                # Connect to nearby pad nodes if within pad bounding box
-                for p, p_node in pad_nodes:
-                    if p_node.startswith(t.layer) or p_node.startswith("*.Cu"):
-                        if math.hypot(p.x_mm - t.x1_mm, p.y_mm - t.y1_mm) <= max(p.width_mm, p.height_mm) / 2.0 + tol:
-                            G.add_edge(n1, p_node)
-                        if math.hypot(p.x_mm - t.x2_mm, p.y_mm - t.y2_mm) <= max(p.width_mm, p.height_mm) / 2.0 + tol:
-                            G.add_edge(n2, p_node)
-
-            # Add vias (connects across layers at same (x, y))
-            for v in net_vias:
-                via_layers = [layer for layer in board.copper_layers if layer in via_copper_layers(v.layers, board.copper_layers)]
-                for i in range(len(via_layers) - 1):
-                    v_n1 = get_node(v.x_mm, v.y_mm, via_layers[i])
-                    v_n2 = get_node(v.x_mm, v.y_mm, via_layers[i + 1])
-                    G.add_edge(v_n1, v_n2)
-
-            # Check if all pad nodes belong to same component
-            components = list(nx.connected_components(G))
-            # Group pads by component index
-            pad_comp_map = {}
-            for p, p_node in pad_nodes:
-                c_idx = -1
-                for idx, comp in enumerate(components):
-                    if p_node in comp:
-                        c_idx = idx
-                        break
-                pad_comp_map[f"{p.footprint_ref}.{p.pad_id}"] = (c_idx, p)
-
-            # Check for disconnected pad groups
-            visited_pads = set()
-            disjoint_groups = {}
-            for pad_key, (c_idx, p_obj) in pad_comp_map.items():
-                disjoint_groups.setdefault(c_idx, []).append(p_obj)
-
-            if len(disjoint_groups) > 1:
-                groups = list(disjoint_groups.values())
-                for i in range(len(groups) - 1):
-                    p1 = groups[i][0]
-                    p2 = groups[i + 1][0]
-                    dist = math.hypot(p2.x_mm - p1.x_mm, p2.y_mm - p1.y_mm)
-                    unrouted_out.append(
-                        UnroutedConnection(
-                            net_code=code,
-                            net_name=net.name,
-                            from_ref=p1.footprint_ref,
-                            from_pad=p1.pad_id,
-                            from_x=p1.x_mm,
-                            from_y=p1.y_mm,
-                            to_ref=p2.footprint_ref,
-                            to_pad=p2.pad_id,
-                            to_x=p2.x_mm,
-                            to_y=p2.y_mm,
-                            length_mm=round(dist, 3),
-                        )
-                    )
-                    violations_out.append(
-                        DRCViolation(
-                            rule_type="unconnected",
-                            severity="error",
-                            description=f"Net {net.name}: Airwire between unconnected cluster ({p1.footprint_ref}.{p1.pad_id}) and ({p2.footprint_ref}.{p2.pad_id})",
-                            net_a=net.name,
-                            x_mm=round((p1.x_mm + p2.x_mm) / 2.0, 3),
-                            y_mm=round((p1.y_mm + p2.y_mm) / 2.0, 3),
-                            actual_value=round(dist, 3),
-                        )
-                    )
+        conn = analyze_board_connectivity(board)
+        for item in conn.get("missing_connection_candidates", []):
+            unrouted_out.append(
+                UnroutedConnection(
+                    net_code=item["net_id"],
+                    net_name=item["net_name"],
+                    from_ref=item["from_ref"],
+                    from_pad=item["from_pad"],
+                    from_x=item["from_pos"]["x"],
+                    from_y=item["from_pos"]["y"],
+                    to_ref=item["to_ref"],
+                    to_pad=item["to_pad"],
+                    to_x=item["to_pos"]["x"],
+                    to_y=item["to_pos"]["y"],
+                    length_mm=item["distance_mm"],
+                )
+            )
+            violations_out.append(
+                DRCViolation(
+                    rule_type="unconnected",
+                    severity="error",
+                    description=f"Net {item['net_name']}: Airwire between unconnected cluster ({item['from_ref']}.{item['from_pad']}) and ({item['to_ref']}.{item['to_pad']})",
+                    net_a=item["net_name"],
+                    x_mm=round((item["from_pos"]["x"] + item["to_pos"]["x"]) / 2.0, 3),
+                    y_mm=round((item["from_pos"]["y"] + item["to_pos"]["y"]) / 2.0, 3),
+                    actual_value=item["distance_mm"],
+                )
+            )
 
     @classmethod
     def _check_geometry_rules(
@@ -501,6 +414,84 @@ def detect_kicad_cli() -> Tuple[Optional[str], Optional[str]]:
     return None, None
 
 
+def parse_kicad_cli_drc_json(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize raw `kicad-cli pcb drc --format json` payload into DRCViolation & UnroutedConnection dicts."""
+    normalized_violations: List[Dict[str, Any]] = []
+    for raw_v in data.get("violations", []) or []:
+        v_type = str(raw_v.get("type", "drc_violation")).lower()
+        sev = str(raw_v.get("severity", "error")).lower()
+        desc = str(raw_v.get("description", v_type))
+        items = raw_v.get("items", []) or []
+        x_mm = 0.0
+        y_mm = 0.0
+        net_names: List[str] = []
+        layer = None
+        if items:
+            first_pos = items[0].get("pos") or {}
+            x_mm = float(first_pos.get("x", 0.0) or 0.0)
+            y_mm = float(first_pos.get("y", 0.0) or 0.0)
+            for it in items:
+                if it.get("net"):
+                    net_names.append(str(it["net"]))
+                if not layer and it.get("layer"):
+                    layer = str(it["layer"])
+
+        if "short" in v_type or "shorting" in v_type:
+            rule_type = "short"
+        elif "clearance" in v_type:
+            rule_type = "clearance"
+        elif "width" in v_type:
+            rule_type = "min_width"
+        elif "edge" in v_type:
+            rule_type = "out_of_bounds"
+        elif "via" in v_type or "annular" in v_type or "drill" in v_type:
+            rule_type = "via_size"
+        else:
+            rule_type = v_type
+
+        normalized_violations.append({
+            "rule_type": rule_type,
+            "severity": "warning" if sev == "warning" else "error",
+            "description": desc,
+            "net_a": net_names[0] if len(net_names) >= 1 else None,
+            "net_b": net_names[1] if len(net_names) >= 2 else None,
+            "layer": layer,
+            "x_mm": round(x_mm, 3),
+            "y_mm": round(y_mm, 3),
+            "source": "kicad-cli",
+        })
+
+    normalized_unconnected: List[Dict[str, Any]] = []
+    for raw_u in data.get("unconnected_items", []) or []:
+        items = raw_u.get("items", []) or []
+        p_from = items[0].get("pos", {}) if len(items) >= 1 else {}
+        p_to = items[1].get("pos", {}) if len(items) >= 2 else {}
+        desc_a = str(items[0].get("description", "")) if len(items) >= 1 else ""
+        desc_b = str(items[1].get("description", "")) if len(items) >= 2 else ""
+        net_name = str((items[0].get("net") if items else "") or raw_u.get("net", ""))
+        fx, fy = float(p_from.get("x", 0.0) or 0.0), float(p_from.get("y", 0.0) or 0.0)
+        tx, ty = float(p_to.get("x", 0.0) or 0.0), float(p_to.get("y", 0.0) or 0.0)
+        normalized_unconnected.append({
+            "net_name": net_name,
+            "from_desc": desc_a,
+            "to_desc": desc_b,
+            "from_x": round(fx, 3),
+            "from_y": round(fy, 3),
+            "to_x": round(tx, 3),
+            "to_y": round(ty, 3),
+            "length_mm": round(math.hypot(tx - fx, ty - fy), 3),
+            "source": "kicad-cli",
+        })
+
+    return {
+        "violation_count": len(normalized_violations),
+        "unconnected_count": len(normalized_unconnected),
+        "violations": normalized_violations,
+        "unconnected_items": normalized_unconnected,
+        "schematic_parity_count": len(data.get("schematic_parity", []) or []),
+    }
+
+
 def run_kicad_cli_drc(kicad_pcb_path: str, timeout_seconds: int = 300) -> Dict[str, Any]:
     """Run official KiCad CLI DRC on a .kicad_pcb file using detected kicad-cli."""
     exe, version = detect_kicad_cli()
@@ -540,12 +531,38 @@ def run_kicad_cli_drc(kicad_pcb_path: str, timeout_seconds: int = 300) -> Dict[s
                 "error": f"KiCad DRC failed (exit {proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}",
             }
         data = json.loads(out_json.read_text(encoding="utf-8"))
+        parsed = parse_kicad_cli_drc_json(data)
         return {
             "available": True,
             "kicad_cli_path": exe,
             "kicad_version": version,
-            "unconnected_count": len(data.get("unconnected_items", [])),
-            "violation_count": len(data.get("violations", [])),
-            "violations": data.get("violations", []),
-            "unconnected_items": data.get("unconnected_items", []),
+            "unconnected_count": parsed["unconnected_count"],
+            "violation_count": parsed["violation_count"],
+            "violations": parsed["violations"],
+            "unconnected_items": parsed["unconnected_items"],
+            "schematic_parity_count": parsed["schematic_parity_count"],
         }
+
+
+def run_unified_drc(board: PCBBoard, kicad_pcb_path: Optional[str] = None) -> Dict[str, Any]:
+    """Run geometric DRC and enrich with official kicad-cli DRC when available."""
+    geom_report = DRCEngine.check_board(board)
+    cli_report: Dict[str, Any] = {"available": False}
+    if kicad_pcb_path:
+        cli_report = run_kicad_cli_drc(kicad_pcb_path)
+
+    return {
+        "geometric_drc": {
+            "total_violations": geom_report.total_violations,
+            "error_count": geom_report.error_count,
+            "warning_count": geom_report.warning_count,
+            "unconnected_count": geom_report.unconnected_count,
+            "clearance_violation_count": geom_report.clearance_violation_count,
+            "short_circuit_count": geom_report.short_circuit_count,
+            "rule_violation_count": geom_report.rule_violation_count,
+            "completion_percentage": geom_report.completion_percentage,
+            "violations": [v.__dict__ for v in geom_report.violations],
+            "unrouted_connections": [u.__dict__ for u in geom_report.unrouted_connections],
+        },
+        "kicad_cli": cli_report,
+    }
