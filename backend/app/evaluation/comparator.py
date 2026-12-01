@@ -140,6 +140,9 @@ class BoardComparator:
         ]
 
         recommendations = []
+        if tracks_added == 0 and unconn_opt == 0:
+            recommendations.append("All nets are fully connected. Ground and power nets are satisfied by copper zone pours; no additional tracks were required.")
+
         if comp_opt == 100.0 and drc_tot_opt == 0:
             status = "OPTIMAL"
             recommendations.append("Layout is 100% routed with 0 DRC violations. Ready for fabrication or post-processing.")
@@ -152,6 +155,9 @@ class BoardComparator:
         else:
             status = "FAILED"
             recommendations.append("Routing was incomplete. Try increasing autorouting passes or adjusting component placement.")
+
+        if unconn_opt > 0:
+            recommendations.append(f"{unconn_opt} unconnected net connection(s) remain unrouted. Try increasing routing passes or inspect congested pin escape corridors.")
 
         if vias_opt > 10:
             recommendations.append("High via count detected. Consider running an additional optimizer pass to reduce via impedance.")

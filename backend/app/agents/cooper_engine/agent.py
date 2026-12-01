@@ -5,11 +5,13 @@ import json
 from typing import Any, Dict, List, Optional
 
 try:
-    from app.ai.base import AIMessage, AIRequest
+    from app.ai.base import AIMessage, AIRequest, ConfigurationError
     from app.ai.service import AIService
 except ImportError:
-    from backend.app.ai.base import AIMessage, AIRequest
+    from backend.app.ai.base import AIMessage, AIRequest, ConfigurationError
     from backend.app.ai.service import AIService
+
+from .deterministic_assistant import generate_deterministic_reply
 
 from .memory import ConversationStore, ConversationTurn
 from .permissions import ApprovalManager, READ_ONLY_TOOLS, WRITE_TOOLS
@@ -101,7 +103,31 @@ class CooperOrchestrator:
         execution_steps: List[str] = []
 
         for _ in range(self.max_iterations):
-            resp = self.ai_service.generate(AIRequest(messages=messages, tools=[] if is_general_mode else COOPER_TOOLS))
+            try:
+                resp = self.ai_service.generate(AIRequest(messages=messages, tools=[] if is_general_mode else COOPER_TOOLS))
+            except ConfigurationError:
+                reply, fallback_tools, fallback_steps = generate_deterministic_reply(
+                    board_id=board_id,
+                    message=message,
+                    solution_id=conv.solution_id,
+                )
+                self.conversations.append_turn(
+                    conv,
+                    ConversationTurn(role="assistant", content=reply, tool_results=fallback_tools),
+                )
+                return {
+                    "conversation_id": conv.conversation_id,
+                    "board_id": conv.board_id,
+                    "solution_id": conv.solution_id,
+                    "status": "completed",
+                    "reply": reply,
+                    "content": reply,
+                    "tool_results": fallback_tools,
+                    "pending_approval": None,
+                    "provider": "deterministic",
+                    "model": "nexus-eda-engine",
+                    "execution_steps": fallback_steps or ["Deterministic EDA Analysis"],
+                }
 
             if not resp.tool_calls:
                 final_reply = (resp.content or "").strip()
@@ -177,4 +203,37 @@ class CooperOrchestrator:
             "tool_results": executed_tools,
             "pending_approval": None,
             "execution_steps": execution_steps,
+        }
+
+    def handle_deterministic_fallback(
+        self,
+        board_id: Optional[str],
+        message: str,
+        conversation_id: Optional[str] = None,
+        solution_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Direct deterministic handler when cloud AI provider fails or is unconfigured."""
+        effective_board_id = board_id or "__general__"
+        conv = self.conversations.get_or_create(effective_board_id, conversation_id, solution_id)
+        reply, fallback_tools, fallback_steps = generate_deterministic_reply(
+            board_id=board_id,
+            message=message,
+            solution_id=conv.solution_id,
+        )
+        self.conversations.append_turn(
+            conv,
+            ConversationTurn(role="assistant", content=reply, tool_results=fallback_tools),
+        )
+        return {
+            "conversation_id": conv.conversation_id,
+            "board_id": conv.board_id,
+            "solution_id": conv.solution_id,
+            "status": "completed",
+            "reply": reply,
+            "content": reply,
+            "tool_results": fallback_tools,
+            "pending_approval": None,
+            "provider": "deterministic",
+            "model": "nexus-eda-engine",
+            "execution_steps": fallback_steps or ["Deterministic EDA Analysis"],
         }

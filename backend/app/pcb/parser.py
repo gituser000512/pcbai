@@ -20,10 +20,10 @@ _TOKEN_RE = re.compile(
     \s+                       |  # whitespace
     \(                        |  # open paren
     \)                        |  # close paren
-    "(?:[^"\\]|\\.)*"         |  # quoted string (with escapes)
+    "(?:[^"\\]|\\.)*"         |  # quoted string (with escapes across lines)
     [^\s()"]+                    # bare atom
 """,
-    re.VERBOSE,
+    re.VERBOSE | re.DOTALL,
 )
 
 
@@ -620,12 +620,12 @@ class PCBParser:
         edge_coords = []
         edge_shapes = []
 
-        # Find gr_rect, gr_line, gr_arc, gr_poly on Edge.Cuts
+        # Find gr_rect, gr_line, gr_arc, gr_poly, gr_circle, gr_curve on Edge.Cuts
         for node in raw_sexp:
             if not isinstance(node, list) or len(node) < 1:
                 continue
             head = node[0]
-            if head not in ("gr_rect", "gr_line", "gr_arc", "gr_poly", "gr_circle"):
+            if head not in ("gr_rect", "gr_line", "gr_arc", "gr_poly", "gr_circle", "gr_curve"):
                 continue
 
             # Check layer
@@ -641,16 +641,26 @@ class PCBParser:
             # Extract coords
             shape_info = {"type": head}
             for sub in node[1:]:
-                if not isinstance(sub, list) or len(sub) < 3:
+                if not isinstance(sub, list) or len(sub) < 2:
                     continue
                 sk = sub[0]
-                if sk in ("start", "end", "mid", "center"):
+                if sk in ("start", "end", "mid", "center") and len(sub) >= 3:
                     try:
                         px, py = float(sub[1]), float(sub[2])
                         edge_coords.append((px, py))
                         shape_info[sk] = {"x": px, "y": py}
                     except (ValueError, IndexError):
                         pass
+                elif sk == "pts":
+                    parsed_pts = cls._parse_pts(sub)
+                    for px, py in parsed_pts:
+                        edge_coords.append((px, py))
+                    shape_info["pts"] = [{"x": px, "y": py} for px, py in parsed_pts]
+
+            if head == "gr_circle" and "center" in shape_info and "end" in shape_info:
+                cx, cy = shape_info["center"]["x"], shape_info["center"]["y"]
+                cr = math.hypot(shape_info["end"]["x"] - cx, shape_info["end"]["y"] - cy)
+                edge_coords.extend([(cx - cr, cy), (cx + cr, cy), (cx, cy - cr), (cx, cy + cr)])
 
             edge_shapes.append(shape_info)
 
@@ -674,7 +684,7 @@ class PCBParser:
                 if not isinstance(sub, list) or len(sub) < 2:
                     continue
                 head = sub[0]
-                if head not in ("fp_line", "fp_arc", "fp_rect", "fp_poly", "fp_circle"):
+                if head not in ("fp_line", "fp_arc", "fp_rect", "fp_poly", "fp_circle", "fp_curve"):
                     continue
                 is_edge = any(
                     isinstance(s, list) and len(s) >= 2 and s[0] == "layer" and str(s[1]).strip('"') == "Edge.Cuts"
@@ -684,17 +694,33 @@ class PCBParser:
                     continue
                 shape_info = {"type": head, "source": "footprint"}
                 for s in sub[1:]:
-                    if not isinstance(s, list) or len(s) < 3:
+                    if not isinstance(s, list) or len(s) < 2:
                         continue
                     sk = s[0]
-                    if sk in ("start", "end", "mid", "center"):
+                    if sk in ("start", "end", "mid", "center") and len(s) >= 3:
                         try:
                             lx, ly = float(s[1]), float(s[2])
                             bx = fp_x + lx * cos_r - ly * sin_r
                             by = fp_y + lx * sin_r + ly * cos_r
+                            edge_coords.append((bx, by))
                             shape_info[sk] = {"x": bx, "y": by}
                         except (ValueError, IndexError):
                             pass
+                    elif sk == "pts":
+                        parsed_pts = cls._parse_pts(s)
+                        world_pts = []
+                        for lx, ly in parsed_pts:
+                            bx = fp_x + lx * cos_r - ly * sin_r
+                            by = fp_y + lx * sin_r + ly * cos_r
+                            edge_coords.append((bx, by))
+                            world_pts.append({"x": bx, "y": by})
+                        shape_info["pts"] = world_pts
+
+                if head == "fp_circle" and "center" in shape_info and "end" in shape_info:
+                    cx, cy = shape_info["center"]["x"], shape_info["center"]["y"]
+                    cr = math.hypot(shape_info["end"]["x"] - cx, shape_info["end"]["y"] - cy)
+                    edge_coords.extend([(cx - cr, cy), (cx + cr, cy), (cx, cy - cr), (cx, cy + cr)])
+
                 edge_shapes.append(shape_info)
 
         if edge_coords:

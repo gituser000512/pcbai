@@ -180,6 +180,53 @@ export interface Solution {
     drc_delta: number;
   };
   filename: string;
+  strategy_name?: string;
+  strategy_description?: string;
+  is_winner?: boolean;
+  recommendations?: string[];
+  failed_attempts?: Array<{
+    net_id: number;
+    net_name: string;
+    from_ref: string;
+    from_pad: string;
+    to_ref: string;
+    to_pad: string;
+    reason: string;
+  }>;
+  comparison?: any;
+}
+
+export interface PCBFixSuggestion {
+  issue_id: string;
+  rule_type: string;
+  severity: "error" | "warning" | "info";
+  category: "auto_fixable" | "manual_required";
+  can_auto_fix: boolean;
+  title: string;
+  description: string;
+  fix_strategy: string;
+  manual_steps: string[];
+  net_name?: string | null;
+  component_ref?: string | null;
+  x_mm: number;
+  y_mm: number;
+  source: string;
+}
+
+export interface BoardIssuesReport {
+  board_id: string;
+  solution_id?: string | null;
+  summary: {
+    total_issues: number;
+    auto_fixable_count: number;
+    manual_required_count: number;
+    completion_percentage: number;
+    unconnected_count: number;
+    drc_violation_count: number;
+    kicad_cli_available: boolean;
+    kicad_cli_version?: string | null;
+  };
+  issues: PCBFixSuggestion[];
 }
 
 export interface GeometryData {
@@ -206,6 +253,7 @@ export interface GeometryData {
       width: number;
       height: number;
       shape: string;
+      rotation?: number;
       type: string;
       net_id: number;
       net_name: string;
@@ -237,6 +285,21 @@ export interface GeometryData {
     distance_mm: number;
   }>;
   drc_violations: DRCViolation[];
+  zones?: Array<{
+    net_code: number;
+    net_name: string;
+    layers: string[];
+    polygons: Array<{
+      layer: string;
+      points: Array<[number, number]>;
+      holes?: Array<Array<[number, number]>>;
+    }>;
+  }>;
+  keepouts?: Array<{
+    layers: string[];
+    outline: Array<[number, number]>;
+    keepout_rules?: Record<string, any>;
+  }>;
 }
 
 export interface SampleBoard {
@@ -268,8 +331,23 @@ export interface BoardVisibilityState {
     wires: boolean;
     vias: boolean;
     pins: boolean;
+    outlines: boolean;
+    titles: boolean;
+    keepouts: boolean;
+    wire_keepouts: boolean;
+    via_keepouts: boolean;
+    placement_keepouts: boolean;
     airwires: boolean;
   };
+  guides: {
+    clearance: boolean;
+    decoupling: boolean;
+    diff_pairs: boolean;
+    ratlines: boolean;
+    rulers: boolean;
+    grid: boolean;
+  };
+  planes_opacity: number;
 }
 
 export type SelectedBoardObject =

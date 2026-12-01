@@ -177,44 +177,49 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
     ctx.fillRect(0, 0, w, h);
 
     // Subtle technical millimeter grid
-    ctx.save();
-    const minorStep = Math.max(12, 5 * scale);
-    ctx.strokeStyle = isLight ? "rgba(20, 45, 78, 0.08)" : "rgba(148, 163, 184, 0.08)";
-    ctx.lineWidth = 1;
-    for (let x = ((offset.x % minorStep) + minorStep) % minorStep; x < w; x += minorStep) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, h);
-      ctx.stroke();
-    }
-    for (let y = ((offset.y % minorStep) + minorStep) % minorStep; y < h; y += minorStep) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(w, y);
-      ctx.stroke();
-    }
+    const gridVisible = visibility?.guides?.grid !== undefined ? visibility.guides.grid : true;
+    if (gridVisible) {
+      ctx.save();
+      const minorStep = Math.max(12, 5 * scale);
+      ctx.strokeStyle = isLight ? "rgba(20, 45, 78, 0.08)" : "rgba(148, 163, 184, 0.08)";
+      ctx.lineWidth = 1;
+      for (let x = ((offset.x % minorStep) + minorStep) % minorStep; x < w; x += minorStep) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+      for (let y = ((offset.y % minorStep) + minorStep) % minorStep; y < h; y += minorStep) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
 
-    const majorStep = minorStep * 5;
-    ctx.strokeStyle = "#21231E";
-    for (let x = ((offset.x % majorStep) + majorStep) % majorStep; x < w; x += majorStep) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, h);
-      ctx.stroke();
+      const majorStep = minorStep * 5;
+      ctx.strokeStyle = "#21231E";
+      for (let x = ((offset.x % majorStep) + majorStep) % majorStep; x < w; x += majorStep) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+      for (let y = ((offset.y % majorStep) + majorStep) % majorStep; y < h; y += majorStep) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
-    for (let y = ((offset.y % majorStep) + majorStep) % majorStep; y < h; y += majorStep) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(w, y);
-      ctx.stroke();
-    }
-    ctx.restore();
 
     const toX = (mmX: number) => offset.x + mmX * scale;
     const toY = (mmY: number) => offset.y + mmY * scale;
 
     // 1. Board Substrate (FR4 Green Solder Mask) & Edge.Cuts
     const b = geometry.boundary;
+    const outlinesVisible = visibility?.objects?.outlines !== undefined ? visibility.objects.outlines : true;
+    const rulersVisible = visibility?.guides?.rulers !== undefined ? visibility.guides.rulers : true;
     if (b.width > 0 && b.height > 0) {
       ctx.save();
       const bx = toX(b.min_x);
@@ -231,20 +236,51 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
       ctx.fillRect(bx, by, bw, bh);
 
       // Edge.Cuts brushed champagne outline
-      ctx.strokeStyle = "#B7A477";
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(bx, by, bw, bh);
+      if (outlinesVisible) {
+        ctx.strokeStyle = "#B7A477";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(bx, by, bw, bh);
+      }
 
-      // Technical dimension callouts
-      ctx.fillStyle = "#A6A69A";
-      ctx.font = '500 10px "JetBrains Mono", monospace';
-      ctx.textAlign = "center";
-      ctx.fillText(`${b.width.toFixed(1)} mm`, bx + bw / 2, by - 8);
-      ctx.save();
-      ctx.translate(bx - 10, by + bh / 2);
-      ctx.rotate(-Math.PI / 2);
-      ctx.fillText(`${b.height.toFixed(1)} mm`, 0, 0);
+      // Technical dimension callouts (Rulers guide)
+      if (rulersVisible) {
+        ctx.fillStyle = "#A6A69A";
+        ctx.font = '500 10px "JetBrains Mono", monospace';
+        ctx.textAlign = "center";
+        ctx.fillText(`${b.width.toFixed(1)} mm`, bx + bw / 2, by - 8);
+        ctx.save();
+        ctx.translate(bx - 10, by + bh / 2);
+        ctx.rotate(-Math.PI / 2);
+        ctx.fillText(`${b.height.toFixed(1)} mm`, 0, 0);
+        ctx.restore();
+      }
       ctx.restore();
+    }
+
+    // 1.5. Copper Zones / Planes (Planes toggle + Opacity slider)
+    const planesVisible = visibility ? visibility.objects.planes : true;
+    const planesOpacity = visibility?.planes_opacity ?? 0.8;
+    if (planesVisible && geometry.zones && geometry.zones.length > 0) {
+      ctx.save();
+      geometry.zones.forEach((z) => {
+        z.polygons.forEach((poly) => {
+          const layerVisible = visibility
+            ? visibility.layers[poly.layer] !== false
+            : true;
+          if (!layerVisible || poly.points.length < 3) return;
+          ctx.save();
+          ctx.globalAlpha = (poly.layer === "F.Cu" ? 0.35 : 0.25) * planesOpacity;
+          ctx.fillStyle = poly.layer === "F.Cu" ? "#DC2626" : "#2563EB";
+          ctx.beginPath();
+          ctx.moveTo(toX(poly.points[0][0]), toY(poly.points[0][1]));
+          for (let pi = 1; pi < poly.points.length; pi++) {
+            ctx.lineTo(toX(poly.points[pi][0]), toY(poly.points[pi][1]));
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        });
+      });
       ctx.restore();
     }
 
@@ -311,8 +347,69 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
       ctx.restore();
     }
 
-    // 4. Unrouted Ratsnest (Restrained Electric Lime dashed)
-    const airwiresVisible = visibility ? visibility.objects.airwires : showRatsnest;
+    // 3.5. Keepouts (Keepout Zones & Specific Keepout Filters)
+    const keepoutsMaster = visibility?.objects?.keepouts !== undefined ? visibility.objects.keepouts : true;
+    const wireKeepouts = visibility?.objects?.wire_keepouts !== undefined ? visibility.objects.wire_keepouts : true;
+    const viaKeepouts = visibility?.objects?.via_keepouts !== undefined ? visibility.objects.via_keepouts : true;
+    const placementKeepouts = visibility?.objects?.placement_keepouts !== undefined ? visibility.objects.placement_keepouts : true;
+
+    if (keepoutsMaster && geometry.keepouts && geometry.keepouts.length > 0) {
+      ctx.save();
+      geometry.keepouts.forEach((ko) => {
+        const rules = ko.keepout_rules || {};
+        const isWireKo = rules.tracks_allowed === false;
+        const isViaKo = rules.vias_allowed === false;
+        const isPlacementKo = rules.footprints_allowed === false;
+
+        // If specific rule matches and that filter is disabled, skip
+        if (isWireKo && !wireKeepouts) return;
+        if (isViaKo && !viaKeepouts) return;
+        if (isPlacementKo && !placementKeepouts) return;
+
+        if (ko.outline && ko.outline.length >= 3) {
+          ctx.save();
+          ctx.strokeStyle = "rgba(239, 68, 68, 0.85)";
+          ctx.fillStyle = "rgba(239, 68, 68, 0.12)";
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 3]);
+
+          ctx.beginPath();
+          ctx.moveTo(toX(ko.outline[0][0]), toY(ko.outline[0][1]));
+          for (let oi = 1; oi < ko.outline.length; oi++) {
+            ctx.lineTo(toX(ko.outline[oi][0]), toY(ko.outline[oi][1]));
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          // Draw diagonal hazard stripes
+          ctx.clip();
+          ctx.strokeStyle = "rgba(239, 68, 68, 0.25)";
+          ctx.setLineDash([]);
+          ctx.lineWidth = 1;
+          const minPtX = Math.min(...ko.outline.map((p) => p[0]));
+          const maxPtX = Math.max(...ko.outline.map((p) => p[0]));
+          const minPtY = Math.min(...ko.outline.map((p) => p[1]));
+          const maxPtY = Math.max(...ko.outline.map((p) => p[1]));
+          for (let sx = toX(minPtX) - 100; sx < toX(maxPtX) + 100; sx += 12) {
+            ctx.beginPath();
+            ctx.moveTo(sx, toY(minPtY));
+            ctx.lineTo(sx + 100, toY(maxPtY));
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      });
+      ctx.restore();
+    }
+
+    // 4. Unrouted Ratsnest / Ratlines
+    const airwiresVisible =
+      visibility?.guides?.ratlines !== undefined
+        ? visibility.guides.ratlines
+        : visibility
+        ? visibility.objects.airwires
+        : showRatsnest;
     if (airwiresVisible && geometry.ratsnest) {
       ctx.save();
       ctx.strokeStyle = "rgba(199, 230, 107, 0.55)";
@@ -329,10 +426,11 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
 
     // 5. Footprints & ENIG Gold Pads
     const pinsVisible = visibility ? visibility.objects.pins : showPads;
+    const titlesVisible = visibility?.objects?.titles !== undefined ? visibility.objects.titles : showLabels;
     if (geometry.footprints) {
       ctx.save();
       for (const fp of geometry.footprints) {
-        if (showLabels) {
+        if (titlesVisible) {
           ctx.fillStyle = "#F1EFE7";
           ctx.font = '500 10px "JetBrains Mono", monospace';
           ctx.fillText(fp.ref, toX(fp.x) - 10, toY(fp.y) - 12);
@@ -362,8 +460,18 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
               ctx.fill();
               ctx.stroke();
             } else {
-              ctx.fillRect(px - pw / 2, py - ph / 2, pw, ph);
-              ctx.strokeRect(px - pw / 2, py - ph / 2, pw, ph);
+              const rotDeg = (p as any).rotation ?? fp.rotation ?? 0;
+              if (rotDeg) {
+                ctx.save();
+                ctx.translate(px, py);
+                ctx.rotate((-rotDeg * Math.PI) / 180);
+                ctx.fillRect(-pw / 2, -ph / 2, pw, ph);
+                ctx.strokeRect(-pw / 2, -ph / 2, pw, ph);
+                ctx.restore();
+              } else {
+                ctx.fillRect(px - pw / 2, py - ph / 2, pw, ph);
+                ctx.strokeRect(px - pw / 2, py - ph / 2, pw, ph);
+              }
             }
 
             if (p.type === "thru_hole") {

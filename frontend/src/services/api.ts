@@ -73,6 +73,12 @@ function normSolution(raw: Record<string, any>): Solution {
       drc_delta: raw.improvements?.drc_delta ?? 0,
     },
     filename: raw.filename ?? raw.routed_pcb_path?.split(/[/\\]/).pop() ?? "routed.kicad_pcb",
+    strategy_name: raw.strategy_name ?? undefined,
+    strategy_description: raw.strategy_description ?? undefined,
+    is_winner: raw.is_winner ?? false,
+    recommendations: raw.recommendations ?? raw.comparison?.recommendations ?? [],
+    failed_attempts: raw.failed_attempts ?? [],
+    comparison: raw.comparison ?? undefined,
   };
 }
 
@@ -170,7 +176,7 @@ function normGeometry(raw: Record<string, any>): GeometryData {
       value: "",
       x: p.x ?? 0,
       y: p.y ?? 0,
-      rotation: 0,
+      rotation: p.rotation ?? 0,
       pads: [{
         id: p.pin ?? p.id ?? "",
         x: p.x ?? 0,
@@ -178,6 +184,7 @@ function normGeometry(raw: Record<string, any>): GeometryData {
         width: p.width ?? 1,
         height: p.height ?? 1,
         shape: p.shape ?? "rect",
+        rotation: p.rotation ?? 0,
         type: p.drill != null && p.drill > 0 ? "thru_hole" : "smd",
         net_id: p.net_code ?? 0,
         net_name: p.net_name ?? "",
@@ -206,6 +213,8 @@ function normGeometry(raw: Record<string, any>): GeometryData {
       distance_mm: a.distance_mm ?? 0,
     })),
     drc_violations: raw.drc_violations ?? [],
+    zones: raw.zones ?? [],
+    keepouts: raw.keepouts ?? [],
   };
 }
 
@@ -315,13 +324,18 @@ export async function uploadProject(params: {
 
 export async function routeBoard(
   boardId: string,
-  params?: { strategy?: string; max_passes?: number; threads?: number }
-): Promise<{ status: string; job: JobStatus }> {
+  params?: { strategy?: string; max_passes?: number; threads?: number; multi_seed?: boolean }
+): Promise<{ status: string; job: JobStatus; message?: string; revisions?: any[]; winner_strategy?: string }> {
+  const strategy = params?.strategy ?? "multi_seed";
+  const isMultiSeed =
+    params?.multi_seed ??
+    ["multi_seed", "optimal", "deeppcb", "tournament", "default"].includes(strategy.toLowerCase());
   const res = await fetch(`${API_BASE}/pcb/${boardId}/route`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      strategy: params?.strategy ?? "deterministic",
+      strategy: isMultiSeed ? "multi_seed" : strategy,
+      multi_seed: isMultiSeed,
       max_passes: params?.max_passes ?? 20,
       threads: params?.threads ?? 1,
     }),
@@ -333,7 +347,47 @@ export async function routeBoard(
   return {
     status: data.status ?? "QUEUED",
     job: normJobStatus(jobRaw),
+    message: data.message,
+    revisions: data.revisions ?? [],
+    winner_strategy: data.winner_strategy,
   };
+}
+
+export async function fetchBoardIssues(
+  boardId: string,
+  solutionId?: string
+): Promise<import("../types").BoardIssuesReport> {
+  const url = solutionId
+    ? `${API_BASE}/pcb/${boardId}/issues?solution_id=${encodeURIComponent(solutionId)}`
+    : `${API_BASE}/pcb/${boardId}/issues`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("Failed to fetch board issues");
+  return res.json();
+}
+
+export async function applyBoardAutoFix(
+  boardId: string,
+  solutionId?: string
+): Promise<{
+  status: string;
+  board_id: string;
+  solution_id: string;
+  download_url: string;
+  fixed: boolean;
+  actions_taken: string[];
+  before_metrics: Record<string, any>;
+  after_metrics: Record<string, any>;
+  remaining_issues: import("../types").PCBFixSuggestion[];
+  winner_strategy: string;
+  failed_attempts?: any[];
+}> {
+  const res = await fetch(`${API_BASE}/pcb/${boardId}/autofix`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ solution_id: solutionId || null }),
+  });
+  if (!res.ok) throw new Error("Failed to apply auto-fix");
+  return res.json();
 }
 
 export async function fetchJob(jobId: string): Promise<JobStatus> {

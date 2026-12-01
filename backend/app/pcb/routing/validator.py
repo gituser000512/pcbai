@@ -115,6 +115,9 @@ def edge_cut_geometries(board: PCBBoard) -> List[LineString]:
             r = math.hypot(s["end"]["x"] - s["center"]["x"], s["end"]["y"] - s["center"]["y"])
             if r > 1e-4:
                 geoms.append(Point(s["center"]["x"], s["center"]["y"]).buffer(r, quad_segs=16).exterior)
+        elif "pts" in s and len(s["pts"]) >= 2:
+            pts = [(p["x"], p["y"]) for p in s["pts"]]
+            geoms.append(LineString(pts))
     return geoms
 
 

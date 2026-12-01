@@ -31,8 +31,16 @@ def test_routing_profiles():
 
 
 def test_native_only_api_never_invokes_freerouting():
-    assert importlib.util.find_spec("backend.app.routing.engine") is None
-    assert importlib.util.find_spec("backend.app.routing.router_engine") is None
+    try:
+        spec1 = importlib.util.find_spec("backend.app.routing.engine")
+    except ModuleNotFoundError:
+        spec1 = None
+    try:
+        spec2 = importlib.util.find_spec("backend.app.routing.router_engine")
+    except ModuleNotFoundError:
+        spec2 = None
+    assert spec1 is None
+    assert spec2 is None
 
     up = client.post(
         "/api/pcb/upload",

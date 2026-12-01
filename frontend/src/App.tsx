@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 import type {
   BoardMetadata,
   BoardAnalysis,
+  BoardIssuesReport,
   JobStatus,
   Solution,
   GeometryData,
@@ -67,10 +68,12 @@ export default function App() {
   const [geometry, setGeometry] = useState<GeometryData | null>(null);
   const [solutionGeometry, setSolutionGeometry] = useState<GeometryData | null>(null);
   const [solutions, setSolutions] = useState<Solution[]>([]);
+  const [boardIssues, setBoardIssues] = useState<BoardIssuesReport | null>(null);
+  const [isAutoFixing, setIsAutoFixing] = useState<boolean>(false);
   const [samples, setSamples] = useState<SampleBoard[]>([]);
 
   // Real backend routing parameters (RouteRequest)
-  const [routeStrategy, setRouteStrategy] = useState<string>("default");
+  const [routeStrategy, setRouteStrategy] = useState<string>("multi_seed");
   const [maxPasses, setMaxPasses] = useState<number>(20);
   const [threads, setThreads] = useState<number>(1);
 
@@ -319,16 +322,17 @@ export default function App() {
       if (boardId !== selectedBoardId) return;
       setGeometry(geo);
       setStatusMessage({ text: "Geometry ready. Detailed validation is running...", type: "info" });
-      const [ana, sols, boardList] = await Promise.all([
+      const [ana, sols, boardList, issuesRes] = await Promise.all([
         api.analyzeBoard(boardId),
         api.fetchSolutions(boardId),
         api.fetchBoards(),
+        api.fetchBoardIssues(boardId).catch(() => null),
       ]);
       if (boardId !== selectedBoardId) return;
       setBoards(boardList);
       setAnalysis(ana);
       setSolutions(sols);
-      setSolutions(sols);
+      if (issuesRes) setBoardIssues(issuesRes);
       markStepDone(2);
       setStatusMessage({ text: "Board analysis complete.", type: "success" });
     } catch (err: any) {
@@ -364,9 +368,48 @@ export default function App() {
         setIsRouting(false);
         if (res.job?.status !== "FAILED") {
           markStepDone(4);
-          const sols = await api.fetchSolutions(selectedBoardId);
+          const solId = res.job?.solution_id;
+          const [sols, solGeo, issuesRes] = await Promise.all([
+            api.fetchSolutions(selectedBoardId),
+            solId
+              ? api.fetchBoardGeometry(selectedBoardId, solId)
+              : Promise.resolve(null),
+            api.fetchBoardIssues(selectedBoardId, solId || undefined).catch(() => null),
+          ]);
           setSolutions(sols);
-          setStatusMessage({ text: "Routing completed!", type: "success" });
+          if (issuesRes) setBoardIssues(issuesRes);
+          if (solGeo) {
+            setSolutionGeometry(solGeo);
+          } else if (sols.length > 0) {
+            const fallbackGeo = await api.fetchBoardGeometry(selectedBoardId, sols[0].id);
+            if (fallbackGeo) setSolutionGeometry(fallbackGeo);
+          }
+          markStepDone(5);
+          setCurrentStep(5);
+          setStatusMessage({ text: res.message || "Routing completed!", type: "success" });
+
+          // Surface Multi-Seed Revision summary + suggestions + unrouted reasons in NEXUS AI Assistant chat
+          const recs: string[] = sols[0]?.recommendations || (res as any).solution?.recommendations || [];
+          const fails: Array<{ net_name: string; from_ref: string; from_pad: string; to_ref: string; to_pad: string; reason: string }> =
+            sols[0]?.failed_attempts || (res as any).failed_attempts || [];
+          const revs: Array<{ strategy_name: string; completion_percentage: number; via_count: number; wire_length_mm: number; is_winner: boolean }> =
+            (res as any).revisions || [];
+          const revText = revs.length > 1
+            ? "\n\n**Multi-Seed Revision Tournament:**\n" +
+              revs.map((rv) => `• \`${rv.strategy_name}\`${rv.is_winner ? " ★ **Winner**" : ""}: ${rv.completion_percentage}% complete, ${rv.via_count} vias, ${rv.wire_length_mm} mm`).join("\n")
+            : "";
+          const recText = recs.length > 0
+            ? "\n\n**Suggestions & Recommendations:**\n" + recs.map((r: string) => `• ${r}`).join("\n")
+            : "";
+          const failText = fails.length > 0
+            ? "\n\n**Unrouted Connections & Reasons:**\n" +
+              fails.map((f) => `• \`${f.net_name}\` (${f.from_ref}.${f.from_pad} → ${f.to_ref}.${f.to_pad}): ${f.reason}`).join("\n")
+            : "";
+          const assistantSummary = `### ⚡ Routing Assessment (${sols[0]?.id || solId || "Rev 1"})\n${res.message || "Routing complete."}${revText}${failText}${recText}`;
+          setChatMessages((prev) => [
+            ...prev,
+            { sender: "cooper", text: assistantSummary, phase: "COMPLETED" },
+          ]);
         } else {
           setStatusMessage({ text: "Routing job failed.", type: "error" });
         }
@@ -401,6 +444,23 @@ export default function App() {
                 text: "Routing finished. Review validation results before exporting.",
                 type: "success",
               });
+
+              // Surface suggestions & recommendations (and any unrouted reasons) in NEXUS AI Assistant chat
+              const recs: string[] = sols[0]?.recommendations || [];
+              const fails: Array<{ net_name: string; from_ref: string; from_pad: string; to_ref: string; to_pad: string; reason: string }> =
+                sols[0]?.failed_attempts || [];
+              const recText = recs.length > 0
+                ? "\n\n**Suggestions & Recommendations:**\n" + recs.map((r: string) => `• ${r}`).join("\n")
+                : "";
+              const failText = fails.length > 0
+                ? "\n\n**Unrouted Connections & Reasons:**\n" +
+                  fails.map((f) => `• \`${f.net_name}\` (${f.from_ref}.${f.from_pad} → ${f.to_ref}.${f.to_pad}): ${f.reason}`).join("\n")
+                : "";
+              const assistantSummary = `### ⚡ Routing Assessment (${sols[0]?.id || updatedJob.solution_id || "Rev 1"})\nRouting finished. Review validation results.${failText}${recText}`;
+              setChatMessages((prev) => [
+                ...prev,
+                { sender: "cooper", text: assistantSummary, phase: "COMPLETED" },
+              ]);
             } else {
               setStatusMessage({
                 text: `Routing failed: ${updatedJob.error_message || "Unknown error"}`,
@@ -449,6 +509,44 @@ export default function App() {
       ]);
     } finally {
       setIsChatLoading(false);
+    }
+  };
+
+  const handleAutoFix = async (solutionId?: string) => {
+    if (!selectedBoardId || isAutoFixing) return;
+    try {
+      setIsAutoFixing(true);
+      setStatusMessage({ text: "Running Multi-Seed Auto-Fix and validating DRC...", type: "info" });
+      const fixRes = await api.applyBoardAutoFix(selectedBoardId, solutionId);
+      const [sols, solGeo, issuesRes] = await Promise.all([
+        api.fetchSolutions(selectedBoardId),
+        fixRes.solution_id ? api.fetchBoardGeometry(selectedBoardId, fixRes.solution_id) : Promise.resolve(null),
+        api.fetchBoardIssues(selectedBoardId, fixRes.solution_id).catch(() => null),
+      ]);
+      setSolutions(sols);
+      if (solGeo) setSolutionGeometry(solGeo);
+      if (issuesRes) setBoardIssues(issuesRes);
+
+      const actionLines = (fixRes.actions_taken || []).map((a) => `• ${a}`).join("\n");
+      const manualItems = (fixRes.remaining_issues || []).filter((i) => !i.can_auto_fix);
+      const manualLines = manualItems.length > 0
+        ? "\n\n**Remaining Manual Fixes Required:**\n" +
+          manualItems.slice(0, 6).map((m) => `• **${m.title}**: ${m.manual_steps?.[0] || m.description}`).join("\n")
+        : "\n\n✅ **0 remaining manual blockers.** Click **Export** to download the updated `.kicad_pcb`.";
+
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          sender: "cooper",
+          text: `### 🔧 Auto-Fix Completed (${fixRes.solution_id})\n${actionLines || "Verified board."}${manualLines}`,
+          phase: "COMPLETED",
+        },
+      ]);
+      setStatusMessage({ text: "Auto-Fix complete. Updated .kicad_pcb revision ready to export!", type: "success" });
+    } catch (err: any) {
+      setStatusMessage({ text: `Auto-Fix failed: ${err?.message || "Unknown error"}`, type: "error" });
+    } finally {
+      setIsAutoFixing(false);
     }
   };
 
@@ -863,6 +961,9 @@ export default function App() {
             geometry={geometry}
             solutionGeometry={solutionGeometry}
             solutions={solutions}
+            boardIssues={boardIssues}
+            isAutoFixing={isAutoFixing}
+            onAutoFix={handleAutoFix}
             jobStatus={jobStatus}
             jobLogs={jobLogs}
             isRouting={isRouting}
@@ -883,6 +984,16 @@ export default function App() {
             onChatInputChange={setChatInput}
             onSendChatMessage={handleSendMessage}
             onApprovalDecision={handleApprovalDecision}
+            onSelectSolution={async (solId: string) => {
+              try {
+                if (selectedBoardId) {
+                  const geo = await api.fetchBoardGeometry(selectedBoardId, solId);
+                  if (geo) setSolutionGeometry(geo);
+                }
+              } catch (e) {
+                console.error("Failed to load solution geometry", e);
+              }
+            }}
           />
         )}
 

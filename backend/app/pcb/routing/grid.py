@@ -118,9 +118,9 @@ class RoutingGrid:
             wx = self.min_x + gx * self.res - cx
             for gy in range(gy1, gy2 + 1):
                 wy = self.min_y + gy * self.res - cy
-                # Rotate point into pad-local coordinates
-                lx = wx * cos_a - wy * sin_a
-                ly = wx * sin_a + wy * cos_a
+                # Inverse rotation to transform world point into pad-local coordinates
+                lx = wx * cos_a + wy * sin_a
+                ly = -wx * sin_a + wy * cos_a
                 if abs(lx) <= half_w and abs(ly) <= half_h:
                     self._set_cell(layer_idx, gx, gy, net_code)
 

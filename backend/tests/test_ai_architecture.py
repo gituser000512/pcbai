@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import sys
 from unittest.mock import MagicMock, patch
@@ -23,6 +24,14 @@ from app.ai.base import (
 from app.ai.config import AIConfig, redact_secret
 from app.ai.health import validate_ai_configuration
 from app.ai.service import AIService
+
+
+@pytest.fixture(autouse=True)
+def clean_environment():
+    old_env = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(old_env)
 
 
 def _write_env(tmp_path: pathlib.Path, content: str) -> pathlib.Path:

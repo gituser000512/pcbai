@@ -36,8 +36,13 @@ def find_path(
     stats: Optional[Dict[str, int]] = None,
     deadline: Optional[float] = None,
     history_cost: Optional[Dict[Tuple[int, int, int], float]] = None,
+<<<<<<< HEAD
     via_size_mm: float = 0.8,
     via_drill_mm: float = 0.4,
+=======
+    layer_dir_bias: Optional[Dict[int, str]] = None,
+    non_preferred_dir_penalty: float = 0.0,
+>>>>>>> 5955671 (version 1.2)
 ) -> Optional[List[Tuple[int, int, int]]]:
     """Find a deterministic path [(layer_idx, gx, gy), ...] using 3D A*."""
     sx, sy = grid.to_grid(start_x, start_y)
@@ -90,6 +95,7 @@ def find_path(
 
         cur_g = g_score[current]
         layer_grid = cells[cl]
+        bias_dir = layer_dir_bias.get(cl) if layer_dir_bias else None
 
         # Planar neighbors
         for dx, dy, step_cost in _MOVES:
@@ -107,7 +113,12 @@ def find_path(
             nxt = (cl, nx, ny)
             t_pen = turn_cost if (prev_dir is not None and prev_dir != (dx, dy)) else 0.0
             h_pen = history_cost.get(nxt, 0.0) if history_cost else 0.0
-            tentative_g = cur_g + step_cost + t_pen + h_pen
+            dir_pen = 0.0
+            if bias_dir == "horizontal" and dy != 0 and non_preferred_dir_penalty > 0.0:
+                dir_pen = non_preferred_dir_penalty if dx == 0 else non_preferred_dir_penalty * 0.5
+            elif bias_dir == "vertical" and dx != 0 and non_preferred_dir_penalty > 0.0:
+                dir_pen = non_preferred_dir_penalty if dy == 0 else non_preferred_dir_penalty * 0.5
+            tentative_g = cur_g + step_cost + t_pen + h_pen + dir_pen
             if tentative_g < g_score.get(nxt, float("inf")):
                 g_score[nxt] = tentative_g
                 came_from[nxt] = current
