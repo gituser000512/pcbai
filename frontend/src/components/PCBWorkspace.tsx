@@ -10,7 +10,7 @@ import type {
   BoardVisibilityState,
   SelectedBoardObject,
 } from "../types";
-import { PCBViewer } from "./PCBViewer";
+import { PixiPCBViewer as PCBViewer } from "./PixiPCBViewer";
 import { DocsAndRulesPanel } from "./DocsAndRulesPanel";
 import { LeftPanel } from "./LeftPanel";
 import { ThemeToggle } from "../context/ThemeContext";
@@ -944,7 +944,7 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
           {/* CENTRAL PCB CANVAS (~50% or expanded) */}
           <main className="flex-1 relative min-w-0 min-h-0 bg-[#E9EBEE] flex flex-col">
             {/* Upper-Left Floating Toolbar */}
-            <div className="absolute top-3 left-3 z-10 flex items-center gap-1 bg-[var(--bg-panel)]/95 backdrop-blur-sm border border-[var(--border-default)] rounded-lg p-1 shadow-sm">
+            <div className="absolute top-12 left-3 z-10 flex items-center gap-1 bg-[var(--bg-panel)]/95 backdrop-blur-sm border border-[var(--border-default)] rounded-lg p-1 shadow-sm">
               {[
                 { id: "select" as const, icon: MousePointer2, label: "Selection Tool" },
                 { id: "measure" as const, icon: Ruler, label: "Measurement Tool" },

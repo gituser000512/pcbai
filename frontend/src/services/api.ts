@@ -257,7 +257,10 @@ export async function fetchBoards(): Promise<BoardMetadata[]> {
     size_bytes: b.size_bytes ?? 0,
     uploaded_at: b.uploaded_at ?? b.created_at ?? 0,
     layers: b.layers ?? [],
-    dimensions: b.dimensions ?? { width_mm: 0, height_mm: 0 },
+    dimensions: b.dimensions ?? {
+      width_mm: b.boundary?.width_mm ?? b.width_mm ?? 0,
+      height_mm: b.boundary?.height_mm ?? b.height_mm ?? 0,
+    },
     component_count: b.component_count ?? 0,
     net_count: b.net_count ?? 0,
   }));
@@ -282,7 +285,10 @@ export async function uploadBoard(file: File): Promise<{ status: string; board: 
       size_bytes: boardRaw.size_bytes ?? 0,
       uploaded_at: boardRaw.uploaded_at ?? Date.now() / 1000,
       layers: boardRaw.layers ?? [],
-      dimensions: boardRaw.dimensions ?? { width_mm: 0, height_mm: 0 },
+      dimensions: boardRaw.dimensions ?? {
+        width_mm: boardRaw.boundary?.width_mm ?? boardRaw.width_mm ?? 0,
+        height_mm: boardRaw.boundary?.height_mm ?? boardRaw.height_mm ?? 0,
+      },
       component_count: boardRaw.component_count ?? 0,
       net_count: boardRaw.net_count ?? 0,
     },
@@ -311,7 +317,10 @@ export async function loadSample(sampleName: string): Promise<{ status: string; 
       size_bytes: boardRaw.size_bytes ?? 0,
       uploaded_at: boardRaw.uploaded_at ?? Date.now() / 1000,
       layers: boardRaw.layers ?? [],
-      dimensions: boardRaw.dimensions ?? { width_mm: 0, height_mm: 0 },
+      dimensions: boardRaw.dimensions ?? {
+        width_mm: boardRaw.boundary?.width_mm ?? boardRaw.width_mm ?? 0,
+        height_mm: boardRaw.boundary?.height_mm ?? boardRaw.height_mm ?? 0,
+      },
       component_count: boardRaw.component_count ?? 0,
       net_count: boardRaw.net_count ?? 0,
     },
