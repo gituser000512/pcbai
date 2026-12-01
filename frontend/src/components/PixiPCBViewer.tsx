@@ -397,8 +397,8 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
             zonesGfx.lineTo(pts[i][0], pts[i][1]);
           }
           zonesGfx.closePath();
-          zonesGfx.fill({ color: col, alpha: activeHighlightNet ? 0.14 : 0.22 });
-          zonesGfx.stroke({ color: col, width: 0.12, alpha: 0.45 });
+          zonesGfx.fill({ color: col, alpha: activeHighlightNet ? 0.08 : 0.14 });
+          zonesGfx.stroke({ color: col, width: 0.08, alpha: 0.25 });
         }
       }
       world.addChild(zonesGfx);
@@ -476,25 +476,26 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
             selectedObject.ref === fp.ref &&
             selectedObject.padId === p.id;
           const isNetMatch = Boolean(activeHighlightNet && p.net_name === activeHighlightNet);
-          const alpha = activeHighlightNet ? (isNetMatch ? 1.0 : 0.22) : 1.0;
+          const alpha = activeHighlightNet ? (isNetMatch ? 1.0 : 0.2) : 0.95;
           const fillCol = p.net_id > 0 ? 0xd4af37 : 0x6e6d64;
           const strokeCol = isNetMatch ? 0xfacc15 : isSelected ? 0xc7e66b : 0x111210;
+          const strokeW = isNetMatch || isSelected ? 0.1 : 0.02;
 
           if (p.type === "np_thru_hole") {
             padsGfx.circle(p.x, p.y, Math.max(0.2, p.width / 2));
             padsGfx.fill({ color: 0x0b0c0a, alpha });
-            padsGfx.stroke({ color: 0x64748b, width: 0.08, alpha });
+            padsGfx.stroke({ color: 0x64748b, width: 0.05, alpha });
             continue;
           }
 
           if (p.shape === "circle" || p.shape === "round") {
             padsGfx.circle(p.x, p.y, p.width / 2);
             padsGfx.fill({ color: fillCol, alpha });
-            padsGfx.stroke({ color: strokeCol, width: isNetMatch || isSelected ? 0.15 : 0.05, alpha });
+            if (isNetMatch || isSelected) padsGfx.stroke({ color: strokeCol, width: strokeW, alpha });
           } else if (p.shape === "oval") {
             padsGfx.ellipse(p.x, p.y, p.width / 2, p.height / 2);
             padsGfx.fill({ color: fillCol, alpha });
-            padsGfx.stroke({ color: strokeCol, width: isNetMatch || isSelected ? 0.15 : 0.05, alpha });
+            if (isNetMatch || isSelected) padsGfx.stroke({ color: strokeCol, width: strokeW, alpha });
           } else {
             const rotRad = (-((p as any).rotation ?? fp.rotation ?? 0) * Math.PI) / 180;
             const hw = p.width / 2;
@@ -591,8 +592,8 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
             fill: isLight ? 0x0f172a : 0xf1efe7,
           },
         });
-        txt.scale.set(0.02);
-        txt.position.set(fp.x - 0.8, fp.y - 1.2);
+        txt.scale.set(0.013);
+        txt.position.set(fp.x - 0.6, fp.y - 0.9);
         labelsContainer.addChild(txt);
       }
     }
