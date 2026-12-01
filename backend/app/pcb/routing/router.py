@@ -331,13 +331,10 @@ def route_board(
             stats=path_stats,
             deadline=deadline,
             history_cost=history_cost,
-<<<<<<< HEAD
             via_size_mm=net_vs,
             via_drill_mm=net_vd,
-=======
             layer_dir_bias=layer_dir_bias,
             non_preferred_dir_penalty=cfg.non_preferred_dir_penalty,
->>>>>>> 5955671 (version 1.2)
         )
         work_used += path_stats.get("expansions", 0)
 
@@ -417,55 +414,11 @@ def route_board(
                 work_board, grid, p1, net_id,
                 trace_width_mm=tw, clearance_mm=cl, edge_clearance_mm=cfg.edge_clearance_mm, max_candidates=6,
             )
-<<<<<<< HEAD
-            continue
-
-        new_tracks, new_vias = path_to_tracks_and_vias(
-            grid,
-            path,
-            (p1.x_mm, p1.y_mm),
-            (p2.x_mm, p2.y_mm),
-            net_code=net_id,
-            trace_width_mm=net_tw,
-            via_size_mm=net_vs,
-            via_drill_mm=net_vd,
-        )
-
-        ok, err = validate_route(work_board, new_tracks, new_vias, net_id, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm)
-        if not ok and time.perf_counter() < deadline and work_used < cfg.max_work_budget:
-            # Penalize offending path cells and retry find_path once before escape/rip-up
-            for pt in path:
-                history_cost[pt] = history_cost.get(pt, 0.0) + 5.0
-            retry_stats: Dict[str, int] = {}
-            rem_b = max(1, cfg.max_work_budget - work_used)
-            retry_path = find_path(
-                grid, p1.x_mm, p1.y_mm, l1, p2.x_mm, p2.y_mm, l2,
-                net_code=net_id, via_cost=cfg.via_cost, turn_cost=cfg.turn_cost,
-                max_expansions=min(30000, rem_b), stats=retry_stats, deadline=deadline,
-                history_cost=history_cost, via_size_mm=net_vs, via_drill_mm=net_vd,
-            )
-            work_used += retry_stats.get("expansions", 0)
-            if retry_path and retry_path != path:
-                r_tr, r_via = path_to_tracks_and_vias(
-                    grid, retry_path, (p1.x_mm, p1.y_mm), (p2.x_mm, p2.y_mm),
-                    net_code=net_id, trace_width_mm=net_tw, via_size_mm=net_vs, via_drill_mm=net_vd,
-                )
-                ok_r, err_r = validate_route(work_board, r_tr, r_via, net_id, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm)
-                if ok_r:
-                    new_tracks, new_vias, ok, err = r_tr, r_via, True, ""
-                else:
-                    path, err = retry_path, err_r
-        if not ok and time.perf_counter() < deadline and work_used < cfg.max_work_budget:
-            esc1 = generate_escape_candidates(work_board, grid, p1, net_id, trace_width_mm=net_tw, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm, max_candidates=4)
-            esc2 = generate_escape_candidates(work_board, grid, p2, net_id, trace_width_mm=net_tw, clearance_mm=net_cl, edge_clearance_mm=cfg.edge_clearance_mm, max_candidates=4)
-            for e1 in esc1[:2]:
-=======
             esc2 = generate_escape_candidates(
                 work_board, grid, p2, net_id,
                 trace_width_mm=tw, clearance_mm=cl, edge_clearance_mm=cfg.edge_clearance_mm, max_candidates=6,
             )
             for e1 in esc1[:4]:
->>>>>>> 5955671 (version 1.2)
                 if time.perf_counter() >= deadline or work_used >= cfg.max_work_budget:
                     break
                 for e2 in esc2[:4]:
@@ -604,9 +557,9 @@ def route_board(
                 best_vias = list(work_board.vias)
                 best_gen_tracks = list(generated_tracks)
                 best_gen_vias = list(generated_vias)
+            routes_succeeded += 1
         else:
             failed_pairs.add(key)
-
         attempt_map[key] = RouteAttempt(
             net_id=net_id,
             net_name=net_name,

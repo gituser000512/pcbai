@@ -124,6 +124,7 @@ class Footprint:
     rotation_deg: float
     pads: List[Pad] = field(default_factory=list)
     uuid: str = ""
+    graphics: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -664,10 +665,13 @@ class PCBParser:
 
             edge_shapes.append(shape_info)
 
-        # Also collect Edge.Cuts geometry inside footprints (e.g. sensor cutouts/slots)
+        # Also collect Edge.Cuts geometry and footprint graphics inside footprints
+        fp_idx = 0
         for node in raw_sexp:
             if not isinstance(node, list) or len(node) < 2 or node[0] != "footprint":
                 continue
+            target_fp = footprints[fp_idx] if fp_idx < len(footprints) else None
+            fp_idx += 1
             fp_x, fp_y, fp_rot = 0.0, 0.0, 0.0
             for sub in node[1:]:
                 if isinstance(sub, list) and len(sub) >= 3 and sub[0] == "at":
@@ -686,13 +690,20 @@ class PCBParser:
                 head = sub[0]
                 if head not in ("fp_line", "fp_arc", "fp_rect", "fp_poly", "fp_circle", "fp_curve"):
                     continue
-                is_edge = any(
-                    isinstance(s, list) and len(s) >= 2 and s[0] == "layer" and str(s[1]).strip('"') == "Edge.Cuts"
-                    for s in sub[1:]
-                )
-                if not is_edge:
-                    continue
-                shape_info = {"type": head, "source": "footprint"}
+                layer_name = ""
+                stroke_w = 0.12
+                for s in sub[1:]:
+                    if isinstance(s, list) and len(s) >= 2 and s[0] == "layer":
+                        layer_name = str(s[1]).strip('"')
+                    elif isinstance(s, list) and len(s) >= 2 and s[0] == "stroke":
+                        for st in s[1:]:
+                            if isinstance(st, list) and len(st) >= 2 and st[0] == "width":
+                                try:
+                                    stroke_w = float(st[1])
+                                except ValueError:
+                                    pass
+                is_edge = layer_name == "Edge.Cuts"
+                shape_info: Dict[str, Any] = {"type": head, "source": "footprint", "layer": layer_name, "width": stroke_w}
                 for s in sub[1:]:
                     if not isinstance(s, list) or len(s) < 2:
                         continue
@@ -712,16 +723,19 @@ class PCBParser:
                         for lx, ly in parsed_pts:
                             bx = fp_x + lx * cos_r - ly * sin_r
                             by = fp_y + lx * sin_r + ly * cos_r
-                            edge_coords.append((bx, by))
+                            if is_edge:
+                                edge_coords.append((bx, by))
                             world_pts.append({"x": bx, "y": by})
                         shape_info["pts"] = world_pts
 
-                if head == "fp_circle" and "center" in shape_info and "end" in shape_info:
-                    cx, cy = shape_info["center"]["x"], shape_info["center"]["y"]
-                    cr = math.hypot(shape_info["end"]["x"] - cx, shape_info["end"]["y"] - cy)
-                    edge_coords.extend([(cx - cr, cy), (cx + cr, cy), (cx, cy - cr), (cx, cy + cr)])
-
-                edge_shapes.append(shape_info)
+                if is_edge:
+                    if head == "fp_circle" and "center" in shape_info and "end" in shape_info:
+                        cx, cy = shape_info["center"]["x"], shape_info["center"]["y"]
+                        cr = math.hypot(shape_info["end"]["x"] - cx, shape_info["end"]["y"] - cy)
+                        edge_coords.extend([(cx - cr, cy), (cx + cr, cy), (cx, cy - cr), (cx, cy + cr)])
+                    edge_shapes.append(shape_info)
+                elif target_fp is not None and layer_name in ("F.SilkS", "F.Silkscreen", "B.SilkS", "B.Silkscreen", "F.Fab", "B.Fab", "F.CrtYd", "B.CrtYd"):
+                    target_fp.graphics.append(shape_info)
 
         if edge_coords:
             xs = [p[0] for p in edge_coords]

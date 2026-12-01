@@ -59,13 +59,13 @@ function normSolution(raw: Record<string, any>): Solution {
     created_at: raw.created_at ?? Date.now() / 1000,
     engine: raw.engine ?? "Python A*",
     metrics: {
-      total_wire_length_mm: raw.metrics?.total_wire_length_mm ?? raw.wire_length_mm ?? 0,
+      total_wire_length_mm: raw.metrics?.total_wire_length_mm ?? raw.total_track_length_mm ?? raw.wire_length_mm ?? 0,
       via_count: raw.metrics?.via_count ?? raw.via_count ?? 0,
       completion_percentage: raw.metrics?.completion_percentage ?? raw.completion_percentage ?? 0,
       total_connections: raw.metrics?.total_connections ?? 0,
-      unconnected_count: raw.metrics?.unconnected_count ?? 0,
-      drc_violation_count: raw.metrics?.drc_violation_count ?? 0,
-      execution_time_seconds: raw.metrics?.execution_time_seconds ?? 0,
+      unconnected_count: raw.metrics?.unconnected_count ?? raw.unconnected_count ?? 0,
+      drc_violation_count: raw.metrics?.drc_violation_count ?? raw.drc_violations ?? 0,
+      execution_time_seconds: raw.metrics?.execution_time_seconds ?? raw.duration_seconds ?? 0,
     },
     improvements: {
       wire_length_delta_mm: raw.improvements?.wire_length_delta_mm ?? 0,
@@ -170,27 +170,53 @@ function normGeometry(raw: Record<string, any>): GeometryData {
       segments: rawBoundary.shapes ?? rawBoundary.segments ?? [],
     },
     layers: raw.layers ?? [],
-    // Backend has flat pads[]; group them into mock footprints for the viewer
-    footprints: (raw.pads ?? []).map((p: Record<string, any>) => ({
-      ref: p.ref ?? "",
-      value: "",
-      x: p.x ?? 0,
-      y: p.y ?? 0,
-      rotation: p.rotation ?? 0,
-      pads: [{
-        id: p.pin ?? p.id ?? "",
-        x: p.x ?? 0,
-        y: p.y ?? 0,
-        width: p.width ?? 1,
-        height: p.height ?? 1,
-        shape: p.shape ?? "rect",
-        rotation: p.rotation ?? 0,
-        type: p.drill != null && p.drill > 0 ? "thru_hole" : "smd",
-        net_id: p.net_code ?? 0,
-        net_name: p.net_name ?? "",
-        layers: p.layers ?? [],
-      }],
-    })),
+    zones: raw.zones ?? [],
+    footprints: Array.isArray(raw.footprints) && raw.footprints.length > 0
+      ? raw.footprints.map((fp: Record<string, any>) => ({
+          ref: fp.ref ?? "",
+          value: fp.value ?? "",
+          layer: fp.layer ?? "F.Cu",
+          x: fp.x ?? 0,
+          y: fp.y ?? 0,
+          rotation: fp.rotation ?? 0,
+          graphics: fp.graphics ?? [],
+          pads: (fp.pads ?? []).map((p: Record<string, any>) => ({
+            id: p.id ?? p.pin ?? "",
+            x: p.x ?? 0,
+            y: p.y ?? 0,
+            width: p.width ?? 1,
+            height: p.height ?? 1,
+            shape: p.shape ?? "rect",
+            type: p.type ?? (p.drill != null && p.drill > 0 ? "thru_hole" : "smd"),
+            rotation: p.rotation ?? 0,
+            net_id: p.net_id ?? p.net_code ?? 0,
+            net_name: p.net_name ?? "",
+            layers: p.layers ?? [],
+          })),
+        }))
+      : (() => {
+          const byRef = new Map<string, any>();
+          for (const p of raw.pads ?? []) {
+            const ref = p.ref ?? "";
+            if (!byRef.has(ref)) {
+              byRef.set(ref, { ref, value: "", x: p.x ?? 0, y: p.y ?? 0, rotation: 0, graphics: [], pads: [] });
+            }
+            byRef.get(ref).pads.push({
+              id: p.pin ?? p.id ?? "",
+              x: p.x ?? 0,
+              y: p.y ?? 0,
+              width: p.width ?? 1,
+              height: p.height ?? 1,
+              shape: p.shape ?? "rect",
+              type: p.drill != null && p.drill > 0 ? "thru_hole" : "smd",
+              rotation: p.rotation ?? 0,
+              net_id: p.net_code ?? 0,
+              net_name: p.net_name ?? "",
+              layers: p.layers ?? [],
+            });
+          }
+          return Array.from(byRef.values());
+        })(),
     tracks: (raw.tracks ?? []).map((t: Record<string, any>) => ({
       x1: t.x1 ?? 0, y1: t.y1 ?? 0,
       x2: t.x2 ?? 0, y2: t.y2 ?? 0,
@@ -213,7 +239,6 @@ function normGeometry(raw: Record<string, any>): GeometryData {
       distance_mm: a.distance_mm ?? 0,
     })),
     drc_violations: raw.drc_violations ?? [],
-    zones: raw.zones ?? [],
     keepouts: raw.keepouts ?? [],
   };
 }

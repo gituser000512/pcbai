@@ -15,10 +15,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install minimal runtime system libraries (for shapely/geos) and curl for healthcheck
+# Install minimal runtime system libraries (for shapely/geos), KiCad CLI, and curl for healthcheck
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgeos-dev \
     curl \
+    kicad \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies

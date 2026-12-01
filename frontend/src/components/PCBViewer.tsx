@@ -284,6 +284,44 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
       ctx.restore();
     }
 
+    // 1.5. Draw Filled Copper Zones
+    const zones = (geometry as any).zones as Array<any> | undefined;
+    if (zones && zones.length > 0) {
+      ctx.save();
+      for (const z of zones) {
+        if (z.is_keepout) continue;
+        const zLayer = z.layer || "F.Cu";
+        const layerVisible = visibility ? visibility.layers[zLayer] !== false : true;
+        if (!layerVisible) continue;
+        const isNetMatch = Boolean(activeHighlightNet && z.net_name === activeHighlightNet);
+        ctx.globalAlpha = activeHighlightNet ? (isNetMatch ? 0.35 : 0.06) : 0.18;
+        ctx.fillStyle = zLayer === "B.Cu" ? "#3B82F6" : "#D4AF37";
+        ctx.strokeStyle = zLayer === "B.Cu" ? "rgba(59, 130, 246, 0.45)" : "rgba(212, 175, 55, 0.45)";
+        ctx.lineWidth = 0.8;
+        for (const poly of z.filled_polygons || []) {
+          const pts = poly.points || [];
+          if (pts.length < 3) continue;
+          ctx.beginPath();
+          ctx.moveTo(toX(pts[0].x), toY(pts[0].y));
+          for (let i = 1; i < pts.length; i++) {
+            ctx.lineTo(toX(pts[i].x), toY(pts[i].y));
+          }
+          ctx.closePath();
+          for (const hole of poly.holes || []) {
+            if (hole.length < 3) continue;
+            ctx.moveTo(toX(hole[0].x), toY(hole[0].y));
+            for (let i = 1; i < hole.length; i++) {
+              ctx.lineTo(toX(hole[i].x), toY(hole[i].y));
+            }
+            ctx.closePath();
+          }
+          ctx.fill("evenodd");
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
     // 2. Draw Copper Tracks across all visible layers
     const wiresVisible = visibility ? visibility.objects.wires : true;
     if (wiresVisible && geometry.tracks) {
@@ -430,7 +468,40 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
     if (geometry.footprints) {
       ctx.save();
       for (const fp of geometry.footprints) {
-        if (titlesVisible) {
+        const graphics = (fp as any).graphics as Array<any> | undefined;
+        if (graphics && graphics.length > 0) {
+          ctx.save();
+          ctx.globalAlpha = activeHighlightNet ? 0.35 : 0.85;
+          for (const g of graphics) {
+            const gLayer = g.layer || "";
+            const isSilk = gLayer.includes("Silk");
+            const isCrtYd = gLayer.includes("CrtYd");
+            ctx.strokeStyle = isSilk ? "#E5E7EB" : isCrtYd ? "rgba(148, 163, 184, 0.45)" : "rgba(212, 175, 55, 0.4)";
+            ctx.lineWidth = Math.max(0.75, (g.width || 0.12) * scale * 0.6);
+            if (g.type === "fp_line" && g.start && g.end) {
+              ctx.beginPath();
+              ctx.moveTo(toX(g.start.x), toY(g.start.y));
+              ctx.lineTo(toX(g.end.x), toY(g.end.y));
+              ctx.stroke();
+            } else if (g.type === "fp_rect" && g.start && g.end) {
+              const x1 = toX(g.start.x);
+              const y1 = toY(g.start.y);
+              const x2 = toX(g.end.x);
+              const y2 = toY(g.end.y);
+              ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+            } else if (g.type === "fp_circle" && g.center && g.end) {
+              const cx = toX(g.center.x);
+              const cy = toY(g.center.y);
+              const r = Math.hypot(toX(g.end.x) - cx, toY(g.end.y) - cy);
+              ctx.beginPath();
+              ctx.arc(cx, cy, r, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+        }
+
+        if (titlesVisible && fp.ref) {
           ctx.fillStyle = "#F1EFE7";
           ctx.font = '500 10px "JetBrains Mono", monospace';
           ctx.fillText(fp.ref, toX(fp.x) - 10, toY(fp.y) - 12);
@@ -481,7 +552,7 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
               ctx.fill();
             }
 
-            if (showLabels && scale > 7) {
+            if (showLabels && scale > 9 && Math.min(pw, ph) >= 12) {
               ctx.fillStyle = "#111210";
               ctx.font = '600 8px "JetBrains Mono", monospace';
               ctx.textAlign = "center";

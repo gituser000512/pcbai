@@ -61,8 +61,8 @@ async def _run_pcb(func, *args):
 class RouteRequest(BaseModel):
     max_passes: int = 10
     threads: int = 4
-<<<<<<< HEAD
-    strategy: str = "Greedy"  # Greedy, Global, Hybrid
+    strategy: str = "Greedy"  # Greedy, Global, Hybrid, balanced, quality, multi_seed
+    multi_seed: bool = False
     # Native-router controls exposed by the advanced routing engine.
     selected_net_ids: Optional[List[int]] = None
     allowed_layers: Optional[List[str]] = None
@@ -71,13 +71,6 @@ class RouteRequest(BaseModel):
     dry_run: bool = False
     max_time_seconds: float = 120.0
     max_routes: int = 200
-=======
-    strategy: str = "Greedy"  # Greedy, balanced, quality, multi_seed
-    multi_seed: bool = False
-    allowed_layers: Optional[List[str]] = None
-    selected_net_ids: Optional[List[int]] = None
-    dry_run: bool = False
->>>>>>> 5955671 (version 1.2)
 
 
 @router.post("/pcb/upload")
@@ -534,9 +527,8 @@ async def route_pcb(board_id: str, req: RouteRequest = RouteRequest()):
         text = board_path.read_text(encoding="utf-8", errors="replace")
         board = PCBParser.from_string(text, filename=board_path.name)
         setup_cfg.apply_to_board(board)
-<<<<<<< HEAD
         selected_net_ids = getattr(req, "selected_net_ids", None)
-        if req.region is not None and selected_net_ids is None:
+        if getattr(req, "region", None) is not None and selected_net_ids is None:
             xmin, ymin, xmax, ymax = req.region
             selected_net_ids = sorted({
                 pad.net_code
@@ -544,24 +536,6 @@ async def route_pcb(board_id: str, req: RouteRequest = RouteRequest()):
                 for pad in fp.pads
                 if pad.net_code > 0 and xmin <= pad.x_mm <= xmax and ymin <= pad.y_mm <= ymax
             })
-        cfg = RouteConfig(
-            trace_width_mm=setup_cfg.track_width_mm,
-            via_size_mm=setup_cfg.via_diameter_mm,
-            via_drill_mm=setup_cfg.via_drill_mm,
-            clearance_mm=setup_cfg.clearance_mm,
-            edge_clearance_mm=setup_cfg.edge_clearance_mm,
-            selected_net_ids=selected_net_ids,
-            allowed_layers=getattr(req, "allowed_layers", None) or setup_cfg.allowed_layers,
-            protected_net_names=getattr(req, "protected_net_names", None),
-            dry_run=getattr(req, "dry_run", False),
-            max_time_seconds=getattr(req, "max_time_seconds", 120.0),
-            max_routes=getattr(req, "max_routes", 200),
-        )
-        res = route_board(board, config=cfg, original_text=text)
-        solution_id = None
-        if res.output_kicad_pcb and not getattr(req, "dry_run", False):
-            solution_id = f"sol_{_uuid.uuid4().hex[:8]}"
-=======
 
         prof = (getattr(req, "strategy", None) or setup_cfg.routing_strategy or "balanced").lower()
         if prof in ("quick", "fast", "greedy"):
@@ -577,8 +551,11 @@ async def route_pcb(board_id: str, req: RouteRequest = RouteRequest()):
         cfg.clearance_mm = setup_cfg.clearance_mm
         cfg.edge_clearance_mm = setup_cfg.edge_clearance_mm
         cfg.allowed_layers = getattr(req, "allowed_layers", None) or setup_cfg.allowed_layers
-        cfg.selected_net_ids = getattr(req, "selected_net_ids", None)
+        cfg.selected_net_ids = selected_net_ids
+        cfg.protected_net_names = getattr(req, "protected_net_names", None)
         cfg.dry_run = getattr(req, "dry_run", False)
+        cfg.max_time_seconds = getattr(req, "max_time_seconds", cfg.max_time_seconds)
+        cfg.max_routes = getattr(req, "max_routes", cfg.max_routes)
 
         def _persist_solution(
             out_text: str,
@@ -590,7 +567,6 @@ async def route_pcb(board_id: str, req: RouteRequest = RouteRequest()):
             mtime_offset: float = 0.0,
         ) -> tuple[str, Optional[Dict[str, Any]]]:
             sid = f"sol_{_uuid.uuid4().hex[:8]}"
->>>>>>> 5955671 (version 1.2)
             sol_dir = board_path.parent / "solutions"
             sol_dir.mkdir(parents=True, exist_ok=True)
             sol_pcb = sol_dir / f"{sid}.kicad_pcb"
@@ -961,7 +937,6 @@ async def get_board_solutions(board_id: str):
                             solutions.append(data)
                 except Exception:
                     pass
-
     return {"board_id": board_id, "solutions": solutions}
 
 
@@ -1040,12 +1015,63 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
             "height": p.height_mm,
             "drill": p.drill_mm,
             "shape": p.shape,
+            "type": p.pad_type,
             "rotation": getattr(p, "rotation_deg", 0.0),
             "layers": p.layers,
             "net_code": p.net_code,
             "net_name": p.net_name,
         }
         for p in b.pads
+    ]
+
+    footprints_data = [
+        {
+            "id": fp.uuid or fp.reference,
+            "ref": fp.reference,
+            "value": fp.value,
+            "library_id": fp.library_id,
+            "layer": fp.layer,
+            "x": fp.x_mm,
+            "y": fp.y_mm,
+            "rotation": fp.rotation_deg,
+            "graphics": fp.graphics,
+            "pads": [
+                {
+                    "id": p.pad_id,
+                    "x": p.x_mm,
+                    "y": p.y_mm,
+                    "width": p.width_mm,
+                    "height": p.height_mm,
+                    "drill": p.drill_mm,
+                    "shape": p.shape,
+                    "type": p.pad_type,
+                    "rotation": p.rotation_deg,
+                    "layers": p.layers,
+                    "net_id": p.net_code,
+                    "net_name": p.net_name,
+                }
+                for p in fp.pads
+            ],
+        }
+        for fp in b.footprints
+    ]
+
+    zones_data = [
+        {
+            "net_code": z.net_code,
+            "net_name": z.net_name,
+            "layer": z.layers[0] if z.layers else "F.Cu",
+            "is_keepout": z.is_keepout,
+            "filled_polygons": [
+                {
+                    "layer": poly.layer,
+                    "points": [{"x": pt[0], "y": pt[1]} for pt in poly.points],
+                    "holes": [[{"x": pt[0], "y": pt[1]} for pt in hole] for hole in poly.holes],
+                }
+                for poly in z.filled_polygons
+            ],
+        }
+        for z in b.zones
     ]
 
     tracks_data = [
@@ -1116,12 +1142,15 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
             "shapes": b.boundary.shapes,
         },
         "layers": b.copper_layers,
+        "footprints": footprints_data,
+        "zones": zones_data,
         "pads": pads_data,
         "tracks": tracks_data,
         "vias": vias_data,
         "airwires": airwires_data,
         "zones": zones_data,
         "keepouts": keepouts_data,
+        "drc_violations": [asdict(v) for v in drc.violations],
     }
 
 

@@ -437,9 +437,10 @@ class PCBService:
         sample_path = self.samples_dir / sample_filename
         if not sample_path.exists():
             from .storage import StorageService
-            alt = StorageService.CORPUS_SAMPLES_DIR / sample_filename
-            if alt.is_file():
-                sample_path = alt
+            if (StorageService.SAMPLES_DIR / sample_filename).is_file():
+                sample_path = StorageService.SAMPLES_DIR / sample_filename
+            elif (StorageService.CORPUS_SAMPLES_DIR / sample_filename).is_file():
+                sample_path = StorageService.CORPUS_SAMPLES_DIR / sample_filename
             elif (StorageService.CORPUS_SAMPLES_DIR / sample_filename / "board.kicad_pcb").is_file():
                 sample_path = StorageService.CORPUS_SAMPLES_DIR / sample_filename / "board.kicad_pcb"
             else:

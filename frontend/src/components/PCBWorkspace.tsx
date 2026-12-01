@@ -998,6 +998,7 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
             {/* PCBViewer Canvas */}
             <div className="flex-1 min-h-0">
               <PCBViewer
+                key={activeBoard.id}
                 geometry={activeGeometry}
                 visibility={visibility}
                 selectedObject={selectedObject}

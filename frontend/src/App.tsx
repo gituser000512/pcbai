@@ -1011,6 +1011,27 @@ export default function App() {
                     Retry
                   </button>
                 </>
+              ) : !activeBoard && !isOpeningBoard ? (
+                <>
+                  <div className="text-[15px] font-semibold text-[var(--text-primary)]">No PCB Project Selected</div>
+                  <p className="mt-2 text-[13px] text-[var(--text-secondary)]">
+                    Select an existing project or upload a new `.kicad_pcb` board to open the workspace.
+                  </p>
+                  <div className="mt-5 flex items-center justify-center gap-3">
+                    <button
+                      onClick={() => setActiveView("projects")}
+                      className="rounded-lg bg-[var(--accent-primary)] px-4 py-2 text-[13px] font-semibold text-[var(--bg-app)]"
+                    >
+                      Browse Projects
+                    </button>
+                    <button
+                      onClick={() => setActiveView("home")}
+                      className="rounded-lg border border-[var(--bg-hover)] px-4 py-2 text-[13px] font-medium text-[var(--text-primary)]"
+                    >
+                      Upload PCB
+                    </button>
+                  </div>
+                </>
               ) : (
                 <>
                   <div className="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-2 border-[var(--bg-hover)] border-t-[var(--accent-primary)]" />
