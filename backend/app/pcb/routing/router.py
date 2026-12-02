@@ -316,6 +316,10 @@ def route_board(
 
         path_stats: Dict[str, int] = {}
         remaining_budget = max(1, cfg.max_work_budget - work_used)
+        gx1, gy1 = grid.to_grid(p1.x_mm, p1.y_mm)
+        gx2, gy2 = grid.to_grid(p2.x_mm, p2.y_mm)
+        manhattan_cells = abs(gx1 - gx2) + abs(gy1 - gy2)
+        adaptive_cap = min(100000, max(12000, manhattan_cells * 180))
         path = find_path(
             grid,
             p1.x_mm,
@@ -327,7 +331,7 @@ def route_board(
             net_code=net_id,
             via_cost=cfg.via_cost,
             turn_cost=cfg.turn_cost,
-            max_expansions=min(100000, remaining_budget),
+            max_expansions=min(adaptive_cap, remaining_budget),
             stats=path_stats,
             deadline=deadline,
             history_cost=history_cost,
