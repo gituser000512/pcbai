@@ -21,6 +21,12 @@ except ImportError:
     from backend.app.pcb.parser import CopperZone, PCBBoard, Pad, TrackSegment, Via, ZonePolygon
 
 GEOM_TOL_MM = 1e-3  # 1 micrometer geometric tolerance
+PadKey = Tuple[str, str, float, float, Tuple[str, ...], int]
+ConnectionKey = Tuple[int, PadKey, PadKey]
+
+
+def _pad_key(reference: str, pad: Pad) -> PadKey:
+    return reference, pad.pad_id, pad.x_mm, pad.y_mm, tuple(sorted(pad.layers)), pad.net_code
 
 
 def _candidate_sort_key(candidate: Dict[str, Any]) -> Tuple[Any, ...]:
@@ -190,7 +196,8 @@ def _analyze_single_net(
     net_tracks: List[TrackSegment],
     net_vias: List[Via],
     net_zones: List[CopperZone],
-    excluded_pairs: Optional[Set[Tuple[int, str, str, str, str]]] = None,
+    excluded_pairs: Optional[Set[ConnectionKey]] = None,
+    include_pad_keys: bool = False,
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]], int, int, int]:
     """Compute connectivity, missing candidates, and zone stats for a single net."""
     net_name = (
@@ -331,11 +338,10 @@ def _analyze_single_net(
                 best = best_edges.get(target_idx)
                 for r1, p1 in components[source_idx]:
                     for r2, p2 in components[target_idx]:
-                        if excluded_pairs and (
-                            (net_id, r1, p1.pad_id, r2, p2.pad_id) in excluded_pairs
-                            or (net_id, r2, p2.pad_id, r1, p1.pad_id) in excluded_pairs
-                        ):
-                            continue
+                        if excluded_pairs:
+                            first, second = _pad_key(r1, p1), _pad_key(r2, p2)
+                            if (net_id, first, second) in excluded_pairs or (net_id, second, first) in excluded_pairs:
+                                continue
                         distance = math.hypot(p1.x_mm - p2.x_mm, p1.y_mm - p2.y_mm)
                         if best is None or (distance, source_idx) < best[:2]:
                             best = (distance, source_idx, r1, p1, r2, p2)
@@ -361,6 +367,9 @@ def _analyze_single_net(
                     "distance_mm": round(d, 3),
                 }
             )
+            if include_pad_keys:
+                net_missing[-1]["_from_pad_key"] = _pad_key(r1, p1)
+                net_missing[-1]["_to_pad_key"] = _pad_key(r2, p2)
 
     net_result = {
         "net_id": net_id,
@@ -376,7 +385,7 @@ def _analyze_single_net(
 
 def refresh_net_connectivity(
     board: PCBBoard, prev_conn: Dict[str, Any], net_id: int,
-    *, excluded_pairs: Optional[Set[Tuple[int, str, str, str, str]]] = None,
+    *, excluded_pairs: Optional[Set[ConnectionKey]] = None, include_pad_keys: bool = False,
 ) -> Dict[str, Any]:
     """Incrementally recompute connectivity only for `net_id` and update `prev_conn`."""
     copper_layers = board.copper_layers or ["F.Cu", "B.Cu"]
@@ -395,7 +404,8 @@ def refresh_net_connectivity(
     ]
 
     net_result, net_missing, _, _, _ = _analyze_single_net(
-        board, net_id, copper_layers, net_pads, net_tracks, net_vias, net_zones, excluded_pairs
+        board, net_id, copper_layers, net_pads, net_tracks, net_vias, net_zones,
+        excluded_pairs=excluded_pairs, include_pad_keys=include_pad_keys,
     )
 
     nets = prev_conn.get("nets", [])
@@ -422,7 +432,7 @@ def refresh_net_connectivity(
     return prev_conn
 
 
-def analyze_board_connectivity(board: PCBBoard) -> Dict[str, Any]:
+def analyze_board_connectivity(board: PCBBoard, *, include_pad_keys: bool = False) -> Dict[str, Any]:
     """Perform deterministic copper connectivity analysis on a parsed KiCad PCBBoard."""
     copper_layers = board.copper_layers or ["F.Cu", "B.Cu"]
 
@@ -493,6 +503,7 @@ def analyze_board_connectivity(board: PCBBoard) -> Dict[str, Any]:
             tracks_by_net.get(net_id, []),
             vias_by_net.get(net_id, []),
             zones_by_net.get(net_id, []),
+            include_pad_keys=include_pad_keys,
         )
         pads_connected_through_zones += pz
         tracks_connected_through_zones += tz

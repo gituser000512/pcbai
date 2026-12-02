@@ -1,4 +1,5 @@
 from backend.app.pcb.routing.grid import RoutingGrid
+from backend.app.pcb.routing.pathfinder import find_path
 
 
 def test_polygon_marks_boundary_cells_as_blocked():
@@ -39,3 +40,31 @@ def test_snapshot_matches_unmodified_complete_grid_projection():
     a.restore_occupancy(snap)
     assert a.cells == b.cells
     assert a.via_hole_blocked == b.via_hole_blocked
+
+
+def test_large_drill_reservation_tracks_occupancy_rollback():
+    grid = RoutingGrid(0, 0, 10, 10, res_mm=0.1)
+    assert grid.can_place_via(56, 50, 1, 0, 1, via_drill_mm=0.8)
+    original = grid.occupancy_snapshot()
+    grid.mark_hole(5, 5, 0.4)
+    assert grid.can_place_via(57, 50, 1, 0, 1, via_drill_mm=0.4)
+    assert not grid.can_place_via(57, 50, 1, 0, 1, via_drill_mm=0.8)
+    grid.restore_occupancy(original)
+    assert grid.can_place_via(57, 50, 1, 0, 1, via_drill_mm=0.8)
+
+
+def test_through_via_cannot_cross_blocked_intermediate_copper():
+    grid = RoutingGrid(0, 0, 10, 10, layers=["F.Cu", "In1.Cu", "B.Cu"])
+    grid.mark_circle(1, 5, 5, 0.6, 2)
+    gx, gy = grid.to_grid(5, 5)
+    assert grid.is_passable(0, gx, gy, 1)
+    assert grid.is_passable(2, gx, gy, 1)
+    assert not grid.can_place_via(gx, gy, 1, 0, 2)
+
+
+def test_blocked_goal_skips_unreachable_search():
+    grid = RoutingGrid(0, 0, 10, 10)
+    grid.mark_circle(0, 5, 5, 1.0, 2)
+    stats = {}
+    assert find_path(grid, 1, 1, ["F.Cu"], 5, 5, ["F.Cu"], 1, stats=stats) is None
+    assert stats["expansions"] == 0

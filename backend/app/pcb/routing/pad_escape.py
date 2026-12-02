@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import math
+import time
 import uuid
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
+
+from shapely.geometry import LineString
 
 try:
     from app.pcb.connectivity import _expand_layers
@@ -74,6 +77,7 @@ def _pad_end_escape_candidates(
     via_dia_mm: float,
     via_drill_mm: float,
     max_candidates: int,
+    deadline: Optional[float] = None,
 ) -> List[EscapeCandidate]:
     """Generate short pad-end escape segments (including off-grid) to passable grid cells or vias."""
     results: List[EscapeCandidate] = []
@@ -82,6 +86,8 @@ def _pad_end_escape_candidates(
     offsets = (0.25, 0.45, 0.70, 1.00)
 
     for ux, uy, half_ext in directions:
+        if deadline is not None and time.perf_counter() >= deadline:
+            break
         for extra in offsets:
             ex = pad.x_mm + ux * (half_ext + extra)
             ey = pad.y_mm + uy * (half_ext + extra)
@@ -156,6 +162,7 @@ def _axial_escape_candidates(
     trace_width_mm: float,
     clearance_mm: float,
     edge_clearance_mm: float,
+    deadline: Optional[float] = None,
 ) -> List[EscapeCandidate]:
     """Generate straight centerline escape candidates along pad axes into passable grid cells."""
     rot = getattr(pad, "angle_deg", getattr(pad, "rotation_deg", 0.0)) or 0.0
@@ -175,6 +182,8 @@ def _axial_escape_candidates(
     seen_pts: set[Tuple[str, int, int]] = set()
 
     for ux, uy, half_ext in axes:
+        if deadline is not None and time.perf_counter() >= deadline:
+            break
         for extra in (0.10, 0.35, 0.65):
             dist = half_ext + inflate + extra
             tx = pad.x_mm + ux * dist
@@ -333,12 +342,17 @@ def generate_escape_candidates(
     min_track_width_mm: Optional[float] = None,
     via_dia_mm: float = 0.60,
     via_drill_mm: float = 0.30,
+    deadline: Optional[float] = None,
+    max_work: Optional[int] = None,
+    stats: Optional[Dict[str, int]] = None,
 ) -> List[EscapeCandidate]:
     """Generate and validate legal pad-escape segments to nearby passable grid cells."""
     copper_layers = board.copper_layers or ["F.Cu", "B.Cu"]
     pad_layers = sorted(_expand_layers(pad.layers, copper_layers) & set(grid.layers))
-    if not pad_layers:
+    if not pad_layers or (deadline is not None and time.perf_counter() >= deadline):
         return []
+    if stats is None:
+        stats = {}
 
     gx0, gy0 = grid.to_grid(pad.x_mm, pad.y_mm)
     candidates: List[EscapeCandidate] = _axial_escape_candidates(
@@ -350,6 +364,7 @@ def generate_escape_candidates(
         trace_width_mm=trace_width_mm,
         clearance_mm=clearance_mm,
         edge_clearance_mm=edge_clearance_mm,
+        deadline=deadline,
     )
     seen_pts: set[Tuple[str, int, int]] = {
         (c.layer, *grid.to_grid(c.wx, c.wy)) for c in candidates
@@ -361,6 +376,8 @@ def generate_escape_candidates(
 
     # Search concentric rings around the pad center
     for radius in range(1, max_r + 1):
+        if deadline is not None and time.perf_counter() >= deadline:
+            break
         for dx in range(-radius, radius + 1):
             for dy in range(-radius, radius + 1):
                 if max(abs(dx), abs(dy)) != radius:
@@ -434,6 +451,7 @@ def generate_escape_candidates(
                 edge_clearance_mm=edge_clearance_mm,
                 via_dia_mm=via_dia_mm, via_drill_mm=via_drill_mm,
                 max_candidates=max_candidates,
+                deadline=deadline,
             )
             if candidates:
                 break
@@ -447,6 +465,7 @@ def generate_escape_candidates(
                 edge_clearance_mm=edge_clearance_mm, max_candidates=max_candidates,
                 fine_res_mm=fine_res,
                 via_dia_mm=via_dia_mm, via_drill_mm=via_drill_mm,
+                deadline=deadline, max_work=max_work, stats=stats,
             )
             if candidates:
                 break
@@ -473,10 +492,20 @@ def _local_fine_escape(
     fine_res_mm: float = 0.125,
     via_dia_mm: float = 0.60,
     via_drill_mm: float = 0.30,
+    deadline: Optional[float] = None,
+    max_work: Optional[int] = None,
+    stats: Optional[Dict[str, int]] = None,
 ) -> List[EscapeCandidate]:
     """Bounded local fine-grid search from pad to a passable global grid cell."""
     from .geometry import path_to_tracks_and_vias
     from .pathfinder import find_path
+
+    if stats is None:
+        stats = {}
+    if deadline is not None and time.perf_counter() >= deadline:
+        return []
+    if max_work is not None and stats.get("expansions", 0) >= max_work:
+        return []
 
     min_x = max(global_grid.min_x, pad.x_mm - window_mm)
     min_y = max(global_grid.min_y, pad.y_mm - window_mm)
@@ -484,6 +513,7 @@ def _local_fine_escape(
     max_y = min(global_grid.max_y, pad.y_mm + window_mm)
     fine = RoutingGrid(min_x, min_y, max_x, max_y, res_mm=fine_res_mm, layers=pad_layers)
     fine.copper_stack = global_grid.copper_stack
+    fine.trace_width_mm = trace_width_mm
     inflate = clearance_mm + trace_width_mm / 2.0
 
     for fp in board.footprints:
@@ -491,6 +521,8 @@ def _local_fine_escape(
             if abs(op.x_mm - pad.x_mm) > window_mm + 2.0 or abs(op.y_mm - pad.y_mm) > window_mm + 2.0:
                 continue
             nc = op.net_code if op.net_code > 0 else -1
+            if op.drill_mm > 0:
+                fine.mark_hole(op.x_mm, op.y_mm, op.drill_mm)
             for lyr in pad_layers:
                 if "*.Cu" in op.layers or lyr in op.layers:
                     if op.custom_copper_geometry is not None:
@@ -501,6 +533,25 @@ def _local_fine_escape(
                             op.width_mm / 2.0 + inflate, op.height_mm / 2.0 + inflate,
                             -op.rotation_deg, nc,
                         )
+
+    for track in board.tracks:
+        radius = track.width_mm / 2.0 + inflate
+        if (
+            track.layer in fine.layer_to_idx
+            and max(track.x1_mm, track.x2_mm) + radius >= min_x
+            and min(track.x1_mm, track.x2_mm) - radius <= max_x
+            and max(track.y1_mm, track.y2_mm) + radius >= min_y
+            and min(track.y1_mm, track.y2_mm) - radius <= max_y
+        ):
+            line = LineString([(track.x1_mm, track.y1_mm), (track.x2_mm, track.y2_mm)])
+            fine.mark_geometry(fine.layer_to_idx[track.layer], line, track.net_code or -1, radius)
+
+    for via in board.vias:
+        radius = via.size_mm / 2.0 + inflate
+        if min_x - radius <= via.x_mm <= max_x + radius and min_y - radius <= via.y_mm <= max_y + radius:
+            fine.mark_hole(via.x_mm, via.y_mm, via.drill_mm)
+            for li in range(len(fine.layers)):
+                fine.mark_circle(li, via.x_mm, via.y_mm, radius, via.net_code or -1)
 
     gx0, gy0 = global_grid.to_grid(pad.x_mm, pad.y_mm)
     results: List[EscapeCandidate] = []
@@ -514,14 +565,21 @@ def _local_fine_escape(
                 if not (min_x <= wx <= max_x and min_y <= wy <= max_y):
                     continue
                 for lyr in pad_layers:
+                    used = stats.get("expansions", 0)
+                    remaining = min(2000, max_work - used) if max_work is not None else 2000
+                    if remaining <= 0 or (deadline is not None and time.perf_counter() >= deadline):
+                        return results
                     li = global_grid.layer_to_idx[lyr]
                     if not global_grid.is_passable(li, gx, gy, net_code):
                         continue
+                    local_stats: Dict[str, int] = {}
                     path = find_path(
                         fine, pad.x_mm, pad.y_mm, [lyr], wx, wy, [lyr],
-                        net_code=net_code, via_cost=10.0, turn_cost=0.5, max_expansions=2000,
+                        net_code=net_code, via_cost=10.0, turn_cost=0.5, max_expansions=remaining,
                         via_size_mm=via_dia_mm, via_drill_mm=via_drill_mm,
+                        deadline=deadline, stats=local_stats,
                     )
+                    stats["expansions"] = used + local_stats.get("expansions", 0)
                     if not path:
                         continue
                     trs, vias = path_to_tracks_and_vias(

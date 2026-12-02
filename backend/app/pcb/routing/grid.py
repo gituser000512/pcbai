@@ -354,7 +354,7 @@ class RoutingGrid:
                     elif shape == "circle" or (shape == "oval" and abs(pad.width_mm - pad.height_mm) < 1e-4):
                         grid.mark_circle(li, pad.x_mm, pad.y_mm, max(hw, hh), nc)
                     elif abs(rot) > 1e-3:
-                        grid.mark_rotated_rect(li, pad.x_mm, pad.y_mm, hw, hh, rot, nc)
+                        grid.mark_rotated_rect(li, pad.x_mm, pad.y_mm, hw, hh, -rot, nc)
                     else:
                         grid.mark_rect(li, pad.x_mm - hw, pad.y_mm - hh, pad.x_mm + hw, pad.y_mm + hh, nc)
 
