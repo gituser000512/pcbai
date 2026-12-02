@@ -153,6 +153,7 @@ class TrackSegment:
     layer: str
     net_code: int
     uuid: str = ""
+    locked: bool = False
 
     @property
     def length_mm(self) -> float:
@@ -168,6 +169,8 @@ class Via:
     layers: List[str]
     net_code: int
     uuid: str = ""
+    locked: bool = False
+    locked: bool = False
 
 
 @dataclass
@@ -566,9 +569,9 @@ class PCBParser:
         # Tracks (segment)
         tracks: List[TrackSegment] = []
         for seg in find_children(raw_sexp, "segment"):
-            sx, sy, ex, ey, w, layer, net_code, t_uuid = 0.0, 0.0, 0.0, 0.0, 0.2, "F.Cu", 0, ""
+            sx, sy, ex, ey, w, layer, net_code, t_uuid, t_locked = 0.0, 0.0, 0.0, 0.0, 0.2, "F.Cu", 0, "", False
             for s_sub in seg[1:]:
-                if not isinstance(s_sub, list) or len(s_sub) < 2:
+                if not isinstance(s_sub, list) or len(s_sub) < 1:
                     continue
                 sk = s_sub[0]
                 if sk == "start" and len(s_sub) >= 3:
@@ -592,6 +595,8 @@ class PCBParser:
                     net_code, _ = _resolve_net_node(s_sub)
                 elif sk in ("uuid", "tstamp") and len(s_sub) >= 2:
                     t_uuid = str(s_sub[1]).strip('"')
+                elif sk == "locked":
+                    t_locked = len(s_sub) == 1 or str(s_sub[1]).strip('"').lower() in ("yes", "true", "1")
 
             track_obj = TrackSegment(
                 x1_mm=sx,
@@ -602,6 +607,7 @@ class PCBParser:
                 layer=layer,
                 net_code=net_code,
                 uuid=t_uuid,
+                locked=t_locked,
             )
             tracks.append(track_obj)
             if net_code in nets:
@@ -610,9 +616,9 @@ class PCBParser:
         # Vias
         vias: List[Via] = []
         for via in find_children(raw_sexp, "via"):
-            vx, vy, v_size, v_drill, v_layers, net_code, v_uuid = 0.0, 0.0, 0.6, 0.3, ["F.Cu", "B.Cu"], 0, ""
+            vx, vy, v_size, v_drill, v_layers, net_code, v_uuid, v_locked = 0.0, 0.0, 0.6, 0.3, ["F.Cu", "B.Cu"], 0, "", False
             for v_sub in via[1:]:
-                if not isinstance(v_sub, list) or len(v_sub) < 2:
+                if not isinstance(v_sub, list) or len(v_sub) < 1:
                     continue
                 vk = v_sub[0]
                 if vk == "at" and len(v_sub) >= 3:
@@ -636,6 +642,8 @@ class PCBParser:
                     net_code, _ = _resolve_net_node(v_sub)
                 elif vk in ("uuid", "tstamp") and len(v_sub) >= 2:
                     v_uuid = str(v_sub[1]).strip('"')
+                elif vk == "locked":
+                    v_locked = len(v_sub) == 1 or str(v_sub[1]).strip('"').lower() in ("yes", "true", "1")
 
             via_obj = Via(
                 x_mm=vx,
@@ -645,6 +653,7 @@ class PCBParser:
                 layers=v_layers,
                 net_code=net_code,
                 uuid=v_uuid,
+                locked=v_locked,
             )
             vias.append(via_obj)
             if net_code in nets:

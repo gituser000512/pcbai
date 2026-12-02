@@ -237,11 +237,11 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
     const zones = geometry.zones || [];
     const gndZones = zones.filter((z) => z.net_name.toUpperCase().includes("GND"));
     const fCuCount = gndZones.reduce(
-      (acc, z) => acc + z.polygons.filter((p) => p.layer === "F.Cu").length,
+      (acc, z) => acc + (z.polygons ?? []).filter((p) => p.layer === "F.Cu").length,
       0
     );
     const bCuCount = gndZones.reduce(
-      (acc, z) => acc + z.polygons.filter((p) => p.layer === "B.Cu").length,
+      (acc, z) => acc + (z.polygons ?? []).filter((p) => p.layer === "B.Cu").length,
       0
     );
     return {
