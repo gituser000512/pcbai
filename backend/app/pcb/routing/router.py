@@ -319,7 +319,7 @@ def route_board(
         gx1, gy1 = grid.to_grid(p1.x_mm, p1.y_mm)
         gx2, gy2 = grid.to_grid(p2.x_mm, p2.y_mm)
         manhattan_cells = abs(gx1 - gx2) + abs(gy1 - gy2)
-        adaptive_cap = min(100000, max(12000, manhattan_cells * 180))
+        adaptive_cap = min(100000, max(50000, manhattan_cells * 300))
         path = find_path(
             grid,
             p1.x_mm,
