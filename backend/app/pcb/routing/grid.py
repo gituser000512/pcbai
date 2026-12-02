@@ -254,23 +254,38 @@ class RoutingGrid:
         if extra_r > 1e-4:
             cell_r = int(math.ceil(extra_r / self.res))
             r2 = extra_r * extra_r
-            check_layers = (from_layer, to_layer)
-            for dx in range(-cell_r, cell_r + 1):
+            offsets = self._get_via_offsets(cell_r, r2)
+            c_from = self.cells[from_layer]
+            c_to = self.cells[to_layer]
+            for dx, dy in offsets:
                 nx = gx + dx
-                if not (0 <= nx < self.nx):
+                ny = gy + dy
+                if not (0 <= nx < self.nx and 0 <= ny < self.ny):
                     return False
-                dx_mm = dx * self.res
-                for dy in range(-cell_r, cell_r + 1):
-                    if dx_mm * dx_mm + (dy * self.res) ** 2 > r2:
-                        continue
-                    ny = gy + dy
-                    if not (0 <= ny < self.ny):
-                        return False
-                    for li in check_layers:
-                        val = self.cells[li][nx][ny]
-                        if val != 0 and val != net_code:
-                            return False
+                v1 = c_from[nx][ny]
+                if v1 != 0 and v1 != net_code:
+                    return False
+                v2 = c_to[nx][ny]
+                if v2 != 0 and v2 != net_code:
+                    return False
         return True
+
+    def _get_via_offsets(self, cell_r: int, r2: float) -> List[Tuple[int, int]]:
+        cache = getattr(self, "_via_offset_cache", None)
+        if cache is None:
+            cache = {}
+            self._via_offset_cache = cache
+        key = (cell_r, round(r2, 6))
+        if key not in cache:
+            pts: List[Tuple[int, int]] = []
+            for dx in range(-cell_r, cell_r + 1):
+                dx_mm = dx * self.res
+                dx2 = dx_mm * dx_mm
+                for dy in range(-cell_r, cell_r + 1):
+                    if dx2 + (dy * self.res) ** 2 <= r2:
+                        pts.append((dx, dy))
+            cache[key] = pts
+        return cache[key]
 
     @classmethod
     def from_board(
