@@ -359,14 +359,14 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
             const cy = s.start.y;
             const r = Math.hypot(s.end.x - cx, s.end.y - cy);
             const a0 = Math.atan2(s.end.y - cy, s.end.x - cx);
-            const sweep = (((s.angle ?? 90) as number) * Math.PI) / 180;
+            const sweep = (((s.angle ?? -90) as number) * Math.PI) / 180;
             const steps = 20;
             boardGfx.moveTo(s.end.x, s.end.y);
             for (let i = 1; i <= steps; i++) {
               const a = a0 + (sweep * i) / steps;
               boardGfx.lineTo(cx + r * Math.cos(a), cy + r * Math.sin(a));
             }
-            boardGfx.stroke({ color: edgeColor, width: 0.25, alpha: 0.9 });
+            boardGfx.stroke({ color: edgeColor, width: 0.12, alpha: 0.9 });
           }
         } else if ((s.type === "gr_poly" || s.type === "fp_poly") && Array.isArray(s.pts) && s.pts.length > 1) {
           boardGfx.moveTo(s.pts[0].x, s.pts[0].y);
@@ -477,7 +477,14 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
             selectedObject.padId === p.id;
           const isNetMatch = Boolean(activeHighlightNet && p.net_name === activeHighlightNet);
           const alpha = activeHighlightNet ? (isNetMatch ? 1.0 : 0.2) : 0.95;
-          const fillCol = p.net_id > 0 ? 0xd4af37 : 0x6e6d64;
+          const isSmd = p.type !== "thru_hole" && p.type !== "np_thru_hole";
+          const padLayer = p.layers?.[0] || (fp as any).layer || "F.Cu";
+          const fillCol =
+            p.net_id > 0
+              ? isSmd
+                ? getLayerColorNum(padLayer, isLight)
+                : 0xd4af37
+              : 0x6e6d64;
           const strokeCol = isNetMatch ? 0xfacc15 : isSelected ? 0xc7e66b : 0x111210;
           const strokeW = isNetMatch || isSelected ? 0.1 : 0.02;
 
@@ -538,7 +545,7 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
         const dr = (v.drill || 0.4) / 2;
 
         viasGfx.circle(v.x, v.y, r);
-        viasGfx.fill({ color: isMatch ? 0xfacc15 : 0xc7e66b, alpha });
+        viasGfx.fill({ color: isMatch ? 0xfacc15 : 0x94a3b8, alpha: alpha * 0.85 });
         viasGfx.circle(v.x, v.y, dr);
         viasGfx.fill({ color: 0x111210, alpha });
       }

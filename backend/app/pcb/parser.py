@@ -652,6 +652,11 @@ class PCBParser:
                         shape_info[sk] = {"x": px, "y": py}
                     except (ValueError, IndexError):
                         pass
+                elif sk == "angle" and len(sub) >= 2:
+                    try:
+                        shape_info["angle"] = float(sub[1])
+                    except (ValueError, IndexError):
+                        pass
                 elif sk == "pts":
                     parsed_pts = cls._parse_pts(sub)
                     for px, py in parsed_pts:
@@ -717,7 +722,12 @@ class PCBParser:
                             shape_info[sk] = {"x": bx, "y": by}
                         except (ValueError, IndexError):
                             pass
-                    elif sk == "pts":
+                    elif sk == "angle" and len(sub) >= 2:
+                    try:
+                        shape_info["angle"] = float(sub[1])
+                    except (ValueError, IndexError):
+                        pass
+                elif sk == "pts":
                         parsed_pts = cls._parse_pts(s)
                         world_pts = []
                         for lx, ly in parsed_pts:
