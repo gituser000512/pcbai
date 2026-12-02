@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -111,6 +112,21 @@ class Pad:
     footprint_ref: str = ""
     uuid: str = ""
     rotation_deg: float = 0.0
+    custom_copper_polygons: List[List[Tuple[float, float]]] = field(default_factory=list)
+
+    @cached_property
+    def custom_copper_geometry(self) -> Any:
+        if not self.custom_copper_polygons:
+            return None
+        from shapely.affinity import rotate
+        from shapely.geometry import Polygon, box
+        from shapely.ops import unary_union
+        from shapely.validation import make_valid
+
+        x, y = self.x_mm, self.y_mm
+        hw, hh = self.width_mm / 2.0, self.height_mm / 2.0
+        anchor = rotate(box(x - hw, y - hh, x + hw, y + hh), -self.rotation_deg, origin=(x, y))
+        return unary_union([anchor, *(make_valid(Polygon(outline)) for outline in self.custom_copper_polygons)])
 
 
 @dataclass
@@ -500,6 +516,22 @@ class PCBParser:
                 rad = math.radians(-fp_rot)
                 abs_x = fp_x + pad_rel_x * math.cos(rad) - pad_rel_y * math.sin(rad)
                 abs_y = fp_y + pad_rel_x * math.sin(rad) + pad_rel_y * math.cos(rad)
+                custom_copper_polygons = []
+                if pad_shape == "custom":
+                    angle = math.radians(-pad_rel_rot)
+                    cos_a, sin_a = math.cos(angle), math.sin(angle)
+                    for primitives in find_children(pad_node, "primitives"):
+                        for polygon in find_children(primitives, "gr_poly"):
+                            for points in find_children(polygon, "pts"):
+                                outline = []
+                                for point in find_children(points, "xy"):
+                                    try:
+                                        x, y = float(point[1]), float(point[2])
+                                    except (IndexError, ValueError, TypeError):
+                                        continue
+                                    outline.append((abs_x + x * cos_a - y * sin_a, abs_y + x * sin_a + y * cos_a))
+                                if len(outline) >= 3:
+                                    custom_copper_polygons.append(outline)
 
                 # Link net name if missing
                 if pad_net_code in nets and not pad_net_name:
@@ -520,6 +552,7 @@ class PCBParser:
                     footprint_ref=fp_ref,
                     uuid=pad_uuid,
                     rotation_deg=pad_rel_rot,
+                    custom_copper_polygons=custom_copper_polygons,
                 )
                 current_fp.pads.append(pad_obj)
                 all_pads.append(pad_obj)

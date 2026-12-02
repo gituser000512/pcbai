@@ -18,6 +18,8 @@ def _pad_polygon(pad: Pad) -> Polygon:
     w = max(pad.width_mm, 1e-4)
     h = max(pad.height_mm, 1e-4)
     shape = (pad.shape or "rect").lower()
+    if pad.custom_copper_geometry is not None:
+        return pad.custom_copper_geometry
     if shape == "circle" or (shape == "oval" and abs(w - h) < 1e-4):
         return Point(pad.x_mm, pad.y_mm).buffer(max(w, h) / 2.0, quad_segs=16)
 
@@ -65,7 +67,9 @@ def _check_clearance(
     dist = geom_a.distance(geom_b)
     if dist < tol:
         return f"Short circuit against {label}"
-    if dist < clearance_mm - tol:
+    # Export rounds endpoints to four decimal places. Keep a small margin
+    # through that round trip instead of accepting a clearance shortfall.
+    if clearance_mm > 0 and dist < clearance_mm + 0.0001:
         return f"Clearance violation ({dist:.3f}mm < {clearance_mm:.3f}mm) against {label}"
     return None
 
@@ -140,6 +144,15 @@ def validate_route(
         bb = board.boundary
         boundary_poly = box(bb.min_x, bb.min_y, bb.max_x, bb.max_y)
     edge_geoms = edge_cut_geometries(board)
+    pad_obstacles = []
+    for footprint in board.footprints:
+        for pad in footprint.pads:
+            custom = pad.custom_copper_geometry
+            radius = max(math.hypot(pad.width_mm, pad.height_mm), pad.drill_mm) / 2.0
+            bounds = (pad.x_mm - radius, pad.y_mm - radius, pad.x_mm + radius, pad.y_mm + radius)
+            if custom is not None:
+                bounds = custom.bounds
+            pad_obstacles.append((footprint.reference, pad, bounds, custom))
 
     # A routing transaction may contain several segments/vias which are not
     # present in board.tracks/board.vias yet.  Validate those candidates
@@ -218,19 +231,18 @@ def validate_route(
                     return False, err
 
         tr_minx, tr_miny, tr_maxx, tr_maxy = tr_poly.bounds
-        for fp in board.footprints:
-            for pad in fp.pads:
-                pad_r = max(pad.width_mm, pad.height_mm) / 2.0 + clearance_mm + 0.1
-                if tr_maxx < pad.x_mm - pad_r or tr_minx > pad.x_mm + pad_r or tr_maxy < pad.y_mm - pad_r or tr_miny > pad.y_mm + pad_r:
-                    continue
-                if pad.pad_type == "np_thru_hole" or (pad.drill_mm > 0 and pad.net_code == 0 and pad.width_mm <= pad.drill_mm + 1e-3):
-                    drill_poly = Point(pad.x_mm, pad.y_mm).buffer(pad.drill_mm / 2.0, quad_segs=16)
-                    if tr_poly.distance(drill_poly) < hole_clearance_mm - tol:
-                        return False, f"Hole clearance violation against NPTH {fp.reference}.{pad.pad_id}"
-                if pad.net_code != net_code and _pad_on_layer(pad, tr.layer):
-                    err = _check_clearance(tr_poly, _pad_polygon(pad), clearance_mm, tol, f"pad {fp.reference}.{pad.pad_id}")
-                    if err:
-                        return False, err
+        pad_margin = max(clearance_mm, hole_clearance_mm)
+        for reference, pad, (minx, miny, maxx, maxy), custom in pad_obstacles:
+            if tr_maxx < minx - pad_margin or tr_minx > maxx + pad_margin or tr_maxy < miny - pad_margin or tr_miny > maxy + pad_margin:
+                continue
+            if pad.pad_type == "np_thru_hole" or (pad.drill_mm > 0 and pad.net_code == 0 and pad.width_mm <= pad.drill_mm + 1e-3):
+                drill_poly = Point(pad.x_mm, pad.y_mm).buffer(pad.drill_mm / 2.0, quad_segs=16)
+                if tr_poly.distance(drill_poly) < hole_clearance_mm - tol:
+                    return False, f"Hole clearance violation against NPTH {reference}.{pad.pad_id}"
+            if pad.net_code != net_code and _pad_on_layer(pad, tr.layer):
+                err = _check_clearance(tr_poly, custom if custom is not None else _pad_polygon(pad), clearance_mm, tol, f"pad {reference}.{pad.pad_id}")
+                if err:
+                    return False, err
 
         for ov in board.vias:
             if ov.net_code != net_code and tr.layer in _via_layers(ov, board_layers):
@@ -282,24 +294,23 @@ def validate_route(
                 if err:
                     return False, err
 
-        for fp in board.footprints:
-            for pad in fp.pads:
-                pad_r = max(pad.width_mm, pad.height_mm) / 2.0 + max(clearance_mm, hole_to_hole_mm, hole_clearance_mm) + 0.1
-                if via_maxx < pad.x_mm - pad_r or via_minx > pad.x_mm + pad_r or via_maxy < pad.y_mm - pad_r or via_miny > pad.y_mm + pad_r:
-                    continue
-                if pad.drill_mm > 0:
-                    center_dist = math.hypot(via.x_mm - pad.x_mm, via.y_mm - pad.y_mm)
-                    hole_dist = center_dist - (via.drill_mm / 2.0 + pad.drill_mm / 2.0)
-                    if hole_dist < hole_to_hole_mm - tol:
-                        return False, f"Hole-to-hole clearance violation ({hole_dist:.3f}mm < {hole_to_hole_mm:.3f}mm) against pad {fp.reference}.{pad.pad_id}"
-                if pad.pad_type == "np_thru_hole" or (pad.drill_mm > 0 and pad.net_code == 0 and pad.width_mm <= pad.drill_mm + 1e-3):
-                    drill_poly = Point(pad.x_mm, pad.y_mm).buffer(pad.drill_mm / 2.0, quad_segs=16)
-                    if via_poly.distance(drill_poly) < hole_clearance_mm - tol:
-                        return False, f"Hole clearance violation against NPTH {fp.reference}.{pad.pad_id}"
-                if pad.net_code != net_code and ("*.Cu" in pad.layers or bool(v_layers & set(pad.layers))):
-                    err = _check_clearance(via_poly, _pad_polygon(pad), clearance_mm, tol, f"pad {fp.reference}.{pad.pad_id}")
-                    if err:
-                        return False, err
+        pad_margin = max(clearance_mm, hole_to_hole_mm, hole_clearance_mm)
+        for reference, pad, (minx, miny, maxx, maxy), custom in pad_obstacles:
+            if via_maxx < minx - pad_margin or via_minx > maxx + pad_margin or via_maxy < miny - pad_margin or via_miny > maxy + pad_margin:
+                continue
+            if pad.drill_mm > 0:
+                center_dist = math.hypot(via.x_mm - pad.x_mm, via.y_mm - pad.y_mm)
+                hole_dist = center_dist - (via.drill_mm / 2.0 + pad.drill_mm / 2.0)
+                if hole_dist < hole_to_hole_mm - tol:
+                    return False, f"Hole-to-hole clearance violation ({hole_dist:.3f}mm < {hole_to_hole_mm:.3f}mm) against pad {reference}.{pad.pad_id}"
+            if pad.pad_type == "np_thru_hole" or (pad.drill_mm > 0 and pad.net_code == 0 and pad.width_mm <= pad.drill_mm + 1e-3):
+                drill_poly = Point(pad.x_mm, pad.y_mm).buffer(pad.drill_mm / 2.0, quad_segs=16)
+                if via_poly.distance(drill_poly) < hole_clearance_mm - tol:
+                    return False, f"Hole clearance violation against NPTH {reference}.{pad.pad_id}"
+            if pad.net_code != net_code and ("*.Cu" in pad.layers or bool(v_layers & set(pad.layers))):
+                err = _check_clearance(via_poly, custom if custom is not None else _pad_polygon(pad), clearance_mm, tol, f"pad {reference}.{pad.pad_id}")
+                if err:
+                    return False, err
 
     return True, ""
 

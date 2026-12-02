@@ -141,6 +141,8 @@ def _segment_touches_pad(track: TrackSegment, pad: Pad, rot_deg: float = 0.0) ->
 
 def _pad_to_shapely(pad: Pad, rot_deg: float = 0.0, tol: float = GEOM_TOL_MM) -> Any:
     """Convert a Pad into a Shapely 2D geometry with tolerance."""
+    if pad.custom_copper_geometry is not None:
+        return pad.custom_copper_geometry.buffer(tol) if tol else pad.custom_copper_geometry
     if pad.shape in ("circle", "round"):
         r = max(pad.width_mm, pad.height_mm) / 2.0 + tol
         return ShapelyPoint(pad.x_mm, pad.y_mm).buffer(r)
@@ -188,6 +190,7 @@ def _analyze_single_net(
     net_tracks: List[TrackSegment],
     net_vias: List[Via],
     net_zones: List[CopperZone],
+    excluded_pairs: Optional[Set[Tuple[int, str, str, str, str]]] = None,
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]], int, int, int]:
     """Compute connectivity, missing candidates, and zone stats for a single net."""
     net_name = (
@@ -319,22 +322,32 @@ def _analyze_single_net(
 
     net_missing: List[Dict[str, Any]] = []
     if not is_complete:
-        connected_idx = {0}
         remaining_idx = set(range(1, comp_count))
+        best_edges: Dict[int, Tuple[float, int, str, Pad, str, Pad]] = {}
+        source_idx = 0
         while remaining_idx:
-            best_pair: Optional[Tuple[int, int, str, Pad, str, Pad, float]] = None
-            for ci in connected_idx:
-                for cj in remaining_idx:
-                    for r1, p1 in components[ci]:
-                        for r2, p2 in components[cj]:
-                            d = math.hypot(p1.x_mm - p2.x_mm, p1.y_mm - p2.y_mm)
-                            if best_pair is None or d < best_pair[6]:
-                                best_pair = (ci, cj, r1, p1, r2, p2, d)
-            if best_pair is None:
-                break
-            _, cj, r1, p1, r2, p2, d = best_pair
-            connected_idx.add(cj)
-            remaining_idx.remove(cj)
+            # Prim's frontier only needs distances from the newly added component.
+            for target_idx in remaining_idx:
+                best = best_edges.get(target_idx)
+                for r1, p1 in components[source_idx]:
+                    for r2, p2 in components[target_idx]:
+                        if excluded_pairs and (
+                            (net_id, r1, p1.pad_id, r2, p2.pad_id) in excluded_pairs
+                            or (net_id, r2, p2.pad_id, r1, p1.pad_id) in excluded_pairs
+                        ):
+                            continue
+                        distance = math.hypot(p1.x_mm - p2.x_mm, p1.y_mm - p2.y_mm)
+                        if best is None or (distance, source_idx) < best[:2]:
+                            best = (distance, source_idx, r1, p1, r2, p2)
+                if best is not None:
+                    best_edges[target_idx] = best
+            if not best_edges:
+                source_idx = min(remaining_idx)
+                remaining_idx.remove(source_idx)
+                continue
+            source_idx = min(best_edges, key=lambda target_idx: (*best_edges[target_idx][:2], target_idx))
+            remaining_idx.remove(source_idx)
+            d, _, r1, p1, r2, p2 = best_edges.pop(source_idx)
             net_missing.append(
                 {
                     "net_id": net_id,
@@ -362,7 +375,8 @@ def _analyze_single_net(
 
 
 def refresh_net_connectivity(
-    board: PCBBoard, prev_conn: Dict[str, Any], net_id: int
+    board: PCBBoard, prev_conn: Dict[str, Any], net_id: int,
+    *, excluded_pairs: Optional[Set[Tuple[int, str, str, str, str]]] = None,
 ) -> Dict[str, Any]:
     """Incrementally recompute connectivity only for `net_id` and update `prev_conn`."""
     copper_layers = board.copper_layers or ["F.Cu", "B.Cu"]
@@ -381,7 +395,7 @@ def refresh_net_connectivity(
     ]
 
     net_result, net_missing, _, _, _ = _analyze_single_net(
-        board, net_id, copper_layers, net_pads, net_tracks, net_vias, net_zones
+        board, net_id, copper_layers, net_pads, net_tracks, net_vias, net_zones, excluded_pairs
     )
 
     nets = prev_conn.get("nets", [])

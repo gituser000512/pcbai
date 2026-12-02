@@ -46,7 +46,7 @@ def path_to_tracks_and_vias(
                     y_mm=wy,
                     size_mm=via_size_mm,
                     drill_mm=via_drill_mm,
-                    layers=[grid.layers[cur_layer], grid.layers[l_idx]],
+                    layers=[grid.copper_stack[0], grid.copper_stack[-1]],
                     net_code=net_code,
                     uuid=str(uuid.uuid4()),
                 )

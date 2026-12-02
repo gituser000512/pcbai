@@ -31,7 +31,7 @@ class EscapeCandidate:
 
 def _rotated_pad_bbox(pad: Pad) -> Tuple[float, float]:
     """Return axis-aligned (half_w, half_h) of a rotated pad."""
-    theta = math.radians(getattr(pad, "rotation_deg", 0.0) or 0.0)
+    theta = math.radians(-pad.rotation_deg)
     cos_t = abs(math.cos(theta))
     sin_t = abs(math.sin(theta))
     hw = (pad.width_mm * cos_t + pad.height_mm * sin_t) / 2.0
@@ -41,7 +41,7 @@ def _rotated_pad_bbox(pad: Pad) -> Tuple[float, float]:
 
 def _pad_escape_directions(pad: Pad) -> List[Tuple[float, float, float]]:
     """Return unit escape directions (ux, uy, half_extent) ordered by pad-end first."""
-    theta = math.radians(getattr(pad, "rotation_deg", 0.0) or 0.0)
+    theta = math.radians(-pad.rotation_deg)
     cos_t = math.cos(theta)
     sin_t = math.sin(theta)
     # Local X axis in world coords: (cos_t, sin_t); Local Y axis: (-sin_t, cos_t)
@@ -77,6 +77,7 @@ def _pad_end_escape_candidates(
 ) -> List[EscapeCandidate]:
     """Generate short pad-end escape segments (including off-grid) to passable grid cells or vias."""
     results: List[EscapeCandidate] = []
+    copper_layers = board.copper_layers or ["F.Cu", "B.Cu"]
     directions = _pad_escape_directions(pad)
     offsets = (0.25, 0.45, 0.70, 1.00)
 
@@ -124,7 +125,7 @@ def _pad_end_escape_candidates(
                     )
                     via = Via(
                         x_mm=vx, y_mm=vy, size_mm=via_dia_mm, drill_mm=via_drill_mm,
-                        layers=list(grid.layers[:2]), net_code=net_code, uuid=str(uuid.uuid4()),
+                        layers=[copper_layers[0], copper_layers[-1]], net_code=net_code, uuid=str(uuid.uuid4()),
                     )
                     for alt_lyr in grid.layers:
                         if alt_lyr == lyr:
@@ -139,7 +140,7 @@ def _pad_end_escape_candidates(
                         if ok_v:
                             dist = math.hypot(vx - pad.x_mm, vy - pad.y_mm) + 0.5
                             results.append(EscapeCandidate(
-                                layer=alt_lyr, wx=ex, wy=ey, tracks=[t_via], vias=[via], score=dist,
+                                layer=alt_lyr, wx=vx, wy=vy, tracks=[t_via], vias=[via], score=dist,
                             ))
                             if len(results) >= max_candidates:
                                 return results
@@ -421,7 +422,6 @@ def generate_escape_candidates(
         if len(candidates) >= max_candidates * 2:
             break
 
-<<<<<<< HEAD
     # 3. Pad-end & via escape if concentric ring search found nothing
     if not candidates:
         widths_to_try = [trace_width_mm]
@@ -446,26 +446,17 @@ def generate_escape_candidates(
                 trace_width_mm=trace_width_mm, clearance_mm=clearance_mm,
                 edge_clearance_mm=edge_clearance_mm, max_candidates=max_candidates,
                 fine_res_mm=fine_res,
+                via_dia_mm=via_dia_mm, via_drill_mm=via_drill_mm,
             )
             if candidates:
                 break
 
-    candidates.sort(key=lambda c: (c.score, c.layer, c.wx, c.wy))
-    return candidates[:max_candidates]
-=======
-    if not candidates:
-        candidates = _local_fine_escape(
-            board, grid, pad, net_code, pad_layers,
-            trace_width_mm=trace_width_mm, clearance_mm=clearance_mm,
-            edge_clearance_mm=edge_clearance_mm, max_candidates=max_candidates,
-        )
     return _diversify_candidates(
         candidates,
         pad,
         max_candidates,
         inflate_mm=clearance_mm + trace_width_mm / 2.0,
     )
->>>>>>> 5955671 (version 1.2)
 
 
 def _local_fine_escape(
@@ -480,6 +471,8 @@ def _local_fine_escape(
     max_candidates: int = 4,
     window_mm: float = 2.0,
     fine_res_mm: float = 0.125,
+    via_dia_mm: float = 0.60,
+    via_drill_mm: float = 0.30,
 ) -> List[EscapeCandidate]:
     """Bounded local fine-grid search from pad to a passable global grid cell."""
     from .geometry import path_to_tracks_and_vias
@@ -490,6 +483,7 @@ def _local_fine_escape(
     max_x = min(global_grid.max_x, pad.x_mm + window_mm)
     max_y = min(global_grid.max_y, pad.y_mm + window_mm)
     fine = RoutingGrid(min_x, min_y, max_x, max_y, res_mm=fine_res_mm, layers=pad_layers)
+    fine.copper_stack = global_grid.copper_stack
     inflate = clearance_mm + trace_width_mm / 2.0
 
     for fp in board.footprints:
@@ -497,12 +491,16 @@ def _local_fine_escape(
             if abs(op.x_mm - pad.x_mm) > window_mm + 2.0 or abs(op.y_mm - pad.y_mm) > window_mm + 2.0:
                 continue
             nc = op.net_code if op.net_code > 0 else -1
-            pad_hw, pad_hh = _rotated_pad_bbox(op)
-            hw = pad_hw + inflate
-            hh = pad_hh + inflate
             for lyr in pad_layers:
                 if "*.Cu" in op.layers or lyr in op.layers:
-                    fine.mark_rect(fine.layer_to_idx[lyr], op.x_mm - hw, op.y_mm - hh, op.x_mm + hw, op.y_mm + hh, nc)
+                    if op.custom_copper_geometry is not None:
+                        fine.mark_geometry(fine.layer_to_idx[lyr], op.custom_copper_geometry, nc, inflate)
+                    else:
+                        fine.mark_rotated_rect(
+                            fine.layer_to_idx[lyr], op.x_mm, op.y_mm,
+                            op.width_mm / 2.0 + inflate, op.height_mm / 2.0 + inflate,
+                            -op.rotation_deg, nc,
+                        )
 
     gx0, gy0 = global_grid.to_grid(pad.x_mm, pad.y_mm)
     results: List[EscapeCandidate] = []
@@ -522,12 +520,14 @@ def _local_fine_escape(
                     path = find_path(
                         fine, pad.x_mm, pad.y_mm, [lyr], wx, wy, [lyr],
                         net_code=net_code, via_cost=10.0, turn_cost=0.5, max_expansions=2000,
+                        via_size_mm=via_dia_mm, via_drill_mm=via_drill_mm,
                     )
                     if not path:
                         continue
                     trs, vias = path_to_tracks_and_vias(
                         fine, path, (pad.x_mm, pad.y_mm), (wx, wy),
                         net_code=net_code, trace_width_mm=trace_width_mm,
+                        via_size_mm=via_dia_mm, via_drill_mm=via_drill_mm,
                     )
                     # Preserve and validate every via generated by a
                     # multi-layer fine-grid path before exporting it.

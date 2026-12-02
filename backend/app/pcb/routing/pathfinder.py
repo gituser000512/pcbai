@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import heapq
-import math
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -36,29 +35,34 @@ def find_path(
     stats: Optional[Dict[str, int]] = None,
     deadline: Optional[float] = None,
     history_cost: Optional[Dict[Tuple[int, int, int], float]] = None,
-<<<<<<< HEAD
     via_size_mm: float = 0.8,
     via_drill_mm: float = 0.4,
-=======
     layer_dir_bias: Optional[Dict[int, str]] = None,
     non_preferred_dir_penalty: float = 0.0,
->>>>>>> 5955671 (version 1.2)
 ) -> Optional[List[Tuple[int, int, int]]]:
     """Find a deterministic path [(layer_idx, gx, gy), ...] using 3D A*."""
     sx, sy = grid.to_grid(start_x, start_y)
     ex, ey = grid.to_grid(end_x, end_y)
 
     s_indices = [grid.layer_to_idx[l] for l in start_layers if l in grid.layer_to_idx]
-    e_indices = {grid.layer_to_idx[l] for l in end_layers if l in grid.layer_to_idx}
+    e_indices = {
+        grid.layer_to_idx[l] for l in end_layers
+        if l in grid.layer_to_idx and (
+            (sx == ex and sy == ey and grid.layer_to_idx[l] in s_indices)
+            or grid.is_passable(grid.layer_to_idx[l], ex, ey, net_code)
+        )
+    }
     if not s_indices or not e_indices:
         if stats is not None:
             stats["expansions"] = 0
         return None
 
-    def heuristic(gx: int, gy: int) -> float:
-        dx = abs(gx - ex)
-        dy = abs(gy - ey)
-        return (dx + dy) + (1.4142 - 2.0) * min(dx, dy)
+    x_distances = [abs(x - ex) for x in range(grid.nx)]
+    y_distances = [abs(y - ey) for y in range(grid.ny)]
+    diagonal_adjustment = [i * (1.4142 - 2.0) for i in range(min(grid.nx, grid.ny))]
+    start_dx, start_dy = x_distances[sx], y_distances[sy]
+    initial_f = start_dx + start_dy + diagonal_adjustment[min(start_dx, start_dy)]
+    layer_lower_bounds = [0.0 if li in e_indices else max(0.0, via_cost) for li in range(len(grid.layers))]
 
     # State: (layer_idx, gx, gy), tie-broken deterministically
     open_heap: List[Tuple[float, int, Tuple[int, int, int], float, Optional[Tuple[int, int]]]] = []
@@ -69,12 +73,27 @@ def find_path(
     for li in s_indices:
         st = (li, sx, sy)
         g_score[st] = 0.0
-        heapq.heappush(open_heap, (heuristic(sx, sy), counter, st, 0.0, None))
+        heapq.heappush(open_heap, (initial_f + layer_lower_bounds[li], counter, st, 0.0, None))
         counter += 1
 
     cells = grid.cells
     gnx = grid.nx
     gny = grid.ny
+    infinity = float("inf")
+    via_targets = [tuple(nl for nl in range(len(cells)) if nl != cl) for cl in range(len(cells))]
+    moves_by_layer = []
+    for cl in range(len(cells)):
+        bias = layer_dir_bias.get(cl) if layer_dir_bias else None
+        moves = []
+        for dx, dy, cost in _MOVES:
+            penalty = 0.0
+            if non_preferred_dir_penalty > 0:
+                if bias == "horizontal" and dy:
+                    penalty = non_preferred_dir_penalty * (0.5 if dx else 1.0)
+                elif bias == "vertical" and dx:
+                    penalty = non_preferred_dir_penalty * (0.5 if dy else 1.0)
+            moves.append(((dx, dy), cost, penalty))
+        moves_by_layer.append(moves)
     expansions = 0
     while open_heap and expansions < max_expansions:
         if deadline is not None and (expansions & 1023) == 0 and time.perf_counter() > deadline:
@@ -84,7 +103,7 @@ def find_path(
         # the heap.  Do not spend expansion budget exploring superseded routes.
         # This only removes dominated work; occupancy and all physical checks
         # remain unchanged.
-        if queued_g > g_score.get(current, math.inf):
+        if queued_g > g_score[current]:
             continue
         expansions += 1
         cl, cx, cy = current
@@ -99,12 +118,12 @@ def find_path(
             path.reverse()
             return path
 
-        cur_g = g_score[current]
+        cur_g = queued_g
         layer_grid = cells[cl]
-        bias_dir = layer_dir_bias.get(cl) if layer_dir_bias else None
 
         # Planar neighbors
-        for dx, dy, step_cost in _MOVES:
+        for direction, step_cost, dir_pen in moves_by_layer[cl]:
+            dx, dy = direction
             nx, ny = cx + dx, cy + dy
             if not (0 <= nx < gnx and 0 <= ny < gny):
                 continue
@@ -117,33 +136,28 @@ def find_path(
                 if (v1 != 0 and v1 != net_code) or (v2 != 0 and v2 != net_code):
                     continue
             nxt = (cl, nx, ny)
-            t_pen = turn_cost if (prev_dir is not None and prev_dir != (dx, dy)) else 0.0
+            t_pen = turn_cost if (prev_dir is not None and prev_dir != direction) else 0.0
             h_pen = history_cost.get(nxt, 0.0) if history_cost else 0.0
-            dir_pen = 0.0
-            if bias_dir == "horizontal" and dy != 0 and non_preferred_dir_penalty > 0.0:
-                dir_pen = non_preferred_dir_penalty if dx == 0 else non_preferred_dir_penalty * 0.5
-            elif bias_dir == "vertical" and dx != 0 and non_preferred_dir_penalty > 0.0:
-                dir_pen = non_preferred_dir_penalty if dy == 0 else non_preferred_dir_penalty * 0.5
             tentative_g = cur_g + step_cost + t_pen + h_pen + dir_pen
-            if tentative_g < g_score.get(nxt, float("inf")):
+            if tentative_g < g_score.get(nxt, infinity):
                 g_score[nxt] = tentative_g
                 came_from[nxt] = current
-                f = tentative_g + heuristic(nx, ny)
-                heapq.heappush(open_heap, (f, counter, nxt, tentative_g, (dx, dy)))
+                hx, hy = x_distances[nx], y_distances[ny]
+                f = tentative_g + (hx + hy + diagonal_adjustment[hx if hx < hy else hy]) + layer_lower_bounds[cl]
+                heapq.heappush(open_heap, (f, counter, nxt, tentative_g, direction))
                 counter += 1
 
         # Layer transitions (vias)
-        for nl in range(len(grid.layers)):
-            if nl == cl:
-                continue
-            if not grid.can_place_via(cx, cy, net_code, cl, nl, via_size_mm=via_size_mm, via_drill_mm=via_drill_mm):
-                continue
+        tentative_g = cur_g + via_cost
+        for nl in via_targets[cl]:
             nxt = (nl, cx, cy)
-            tentative_g = cur_g + via_cost
-            if tentative_g < g_score.get(nxt, float("inf")):
+            if tentative_g < g_score.get(nxt, infinity) and grid.can_place_via(
+                cx, cy, net_code, cl, nl, via_size_mm=via_size_mm, via_drill_mm=via_drill_mm
+            ):
                 g_score[nxt] = tentative_g
                 came_from[nxt] = current
-                f = tentative_g + heuristic(cx, cy)
+                hx, hy = x_distances[cx], y_distances[cy]
+                f = tentative_g + (hx + hy + diagonal_adjustment[hx if hx < hy else hy]) + layer_lower_bounds[nl]
                 heapq.heappush(open_heap, (f, counter, nxt, tentative_g, None))
                 counter += 1
 

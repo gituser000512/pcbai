@@ -28,6 +28,7 @@ class RoutingGrid:
         self.max_y = max_y
         self.res = res_mm
         self.layers = layers or ["F.Cu", "B.Cu"]
+        self.copper_stack = self.layers
         self.layer_to_idx: Dict[str, int] = {l: i for i, l in enumerate(self.layers)}
         self.nx = max(2, int(math.ceil((max_x - min_x) / res_mm)) + 1)
         self.ny = max(2, int(math.ceil((max_y - min_y) / res_mm)) + 1)
@@ -38,6 +39,8 @@ class RoutingGrid:
         # (x_mm, y_mm, drill_mm) for hole-to-hole clearance checks
         self.hole_positions: List[Tuple[float, float, float]] = []
         self.via_hole_blocked: List[List[bool]] = [[False] * self.ny for _ in range(self.nx)]
+        self._large_drill_masks: Dict[float, List[List[bool]]] = {}
+        self._via_offset_cache: Dict[Tuple[int, float], List[Tuple[int, int]]] = {}
         self.trace_width_mm: float = 0.25
         self.clearance_mm: float = 0.2
         self.edge_clearance_mm: float = 0.30
@@ -60,6 +63,7 @@ class RoutingGrid:
         self.cells = [[col[:] for col in layer] for layer in snapshot["cells"]]
         self.hole_positions = list(snapshot["hole_positions"])
         self.via_hole_blocked = [col[:] for col in snapshot["via_hole_blocked"]]
+        self._large_drill_masks = {}
 
     def to_grid(self, x_mm: float, y_mm: float) -> Tuple[int, int]:
         gx = max(0, min(self.nx - 1, int(round((x_mm - self.min_x) / self.res))))
@@ -132,13 +136,21 @@ class RoutingGrid:
         inflate_mm: float = 0.0,
     ) -> None:
         """Mark a polygon region on the grid using point-in-polygon."""
-        from shapely.geometry import Point, Polygon
+        from shapely.geometry import Polygon
 
         poly = Polygon(outline)
         if not poly.is_valid:
             poly = poly.buffer(0)
+        self.mark_geometry(layer_idx, poly, net_code, inflate_mm)
+
+    def mark_geometry(self, layer_idx: int, poly: Any, net_code: int, inflate_mm: float = 0.0) -> None:
+        from shapely import intersects_xy, prepare
+
         if inflate_mm > 0:
             poly = poly.buffer(inflate_mm)
+        if poly.is_empty:
+            return
+        prepare(poly)
         minx, miny, maxx, maxy = poly.bounds
         gx1, gy1 = self.to_grid(minx, miny)
         gx2, gy2 = self.to_grid(maxx, maxy)
@@ -149,7 +161,7 @@ class RoutingGrid:
                 # Keepout boundaries are forbidden too.  ``contains`` excludes
                 # boundary points, which could leave an exactly-aligned grid
                 # cell routable and allow generated copper onto the boundary.
-                if poly.covers(Point(wx, wy)):
+                if intersects_xy(poly, wx, wy):
                     self._set_cell(layer_idx, gx, gy, net_code)
 
     def mark_circle(
@@ -221,7 +233,13 @@ class RoutingGrid:
     def mark_hole(self, x_mm: float, y_mm: float, drill_mm: float, default_via_drill_mm: float = 0.4) -> None:
         """Mark cells within hole-to-hole clearance of an existing drill hole."""
         self.hole_positions.append((x_mm, y_mm, drill_mm))
-        r = (drill_mm + default_via_drill_mm) / 2.0 + 0.25
+        self._large_drill_masks = {}
+        self._mark_hole_mask(self.via_hole_blocked, x_mm, y_mm, drill_mm, default_via_drill_mm)
+
+    def _mark_hole_mask(
+        self, mask: List[List[bool]], x_mm: float, y_mm: float, drill_mm: float, via_drill_mm: float
+    ) -> None:
+        r = (drill_mm + via_drill_mm) / 2.0 + 0.25
         gx1, gy1 = self.to_grid(x_mm - r, y_mm - r)
         gx2, gy2 = self.to_grid(x_mm + r, y_mm + r)
         r2 = r * r
@@ -229,7 +247,7 @@ class RoutingGrid:
             dx2 = (self.min_x + gx * self.res - x_mm) ** 2
             for gy in range(gy1, gy2 + 1):
                 if dx2 + (self.min_y + gy * self.res - y_mm) ** 2 < r2:
-                    self.via_hole_blocked[gx][gy] = True
+                    mask[gx][gy] = True
 
     def can_place_via(
         self,
@@ -246,8 +264,22 @@ class RoutingGrid:
             return False
         if self.via_hole_blocked[gx][gy]:
             return False
-        if not self.is_passable(from_layer, gx, gy, net_code) or not self.is_passable(to_layer, gx, gy, net_code):
-            return False
+        if via_drill_mm > 0.4:
+            mask = self._large_drill_masks.get(via_drill_mm)
+            if mask is None:
+                mask = [[False] * self.ny for _ in range(self.nx)]
+                for x, y, drill in self.hole_positions:
+                    self._mark_hole_mask(mask, x, y, drill, via_drill_mm)
+                self._large_drill_masks[via_drill_mm] = mask
+            if mask[gx][gy]:
+                return False
+
+        cells = self.cells
+        active_layers = (cells[from_layer], cells[to_layer]) if len(cells) == 2 else cells
+        for layer in active_layers:
+            value = layer[gx][gy]
+            if value != 0 and value != net_code:
+                return False
 
         # Extra copper radius beyond trace_width_mm / 2.0
         extra_r = (via_size_mm - self.trace_width_mm) / 2.0
@@ -255,27 +287,20 @@ class RoutingGrid:
             cell_r = int(math.ceil(extra_r / self.res))
             r2 = extra_r * extra_r
             offsets = self._get_via_offsets(cell_r, r2)
-            c_from = self.cells[from_layer]
-            c_to = self.cells[to_layer]
             for dx, dy in offsets:
                 nx = gx + dx
                 ny = gy + dy
                 if not (0 <= nx < self.nx and 0 <= ny < self.ny):
                     return False
-                v1 = c_from[nx][ny]
-                if v1 != 0 and v1 != net_code:
-                    return False
-                v2 = c_to[nx][ny]
-                if v2 != 0 and v2 != net_code:
-                    return False
+                for layer in active_layers:
+                    value = layer[nx][ny]
+                    if value != 0 and value != net_code:
+                        return False
         return True
 
     def _get_via_offsets(self, cell_r: int, r2: float) -> List[Tuple[int, int]]:
-        cache = getattr(self, "_via_offset_cache", None)
-        if cache is None:
-            cache = {}
-            self._via_offset_cache = cache
-        key = (cell_r, round(r2, 6))
+        cache = self._via_offset_cache
+        key = (cell_r, r2)
         if key not in cache:
             pts: List[Tuple[int, int]] = []
             for dx in range(-cell_r, cell_r + 1):
@@ -300,6 +325,7 @@ class RoutingGrid:
         layers = allowed_layers or [l for l in board.copper_layers if l in ("F.Cu", "B.Cu")] or ["F.Cu", "B.Cu"]
         b = board.boundary
         grid = cls(b.min_x, b.min_y, b.max_x, b.max_y, res_mm=res_mm, layers=layers)
+        grid.copper_stack = board.copper_layers or grid.layers
         grid.trace_width_mm = trace_width_mm
         grid.clearance_mm = clearance_mm
         grid.edge_clearance_mm = edge_clearance_mm
@@ -323,7 +349,9 @@ class RoutingGrid:
                 hh = pad.height_mm / 2.0 + inflate
                 for lyr in pad_layers:
                     li = grid.layer_to_idx[lyr]
-                    if shape == "circle" or (shape == "oval" and abs(pad.width_mm - pad.height_mm) < 1e-4):
+                    if pad.custom_copper_geometry is not None:
+                        grid.mark_geometry(li, pad.custom_copper_geometry, nc, inflate)
+                    elif shape == "circle" or (shape == "oval" and abs(pad.width_mm - pad.height_mm) < 1e-4):
                         grid.mark_circle(li, pad.x_mm, pad.y_mm, max(hw, hh), nc)
                     elif abs(rot) > 1e-3:
                         grid.mark_rotated_rect(li, pad.x_mm, pad.y_mm, hw, hh, rot, nc)
