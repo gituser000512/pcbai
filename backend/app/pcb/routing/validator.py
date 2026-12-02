@@ -134,7 +134,8 @@ def validate_route(
     edge_clearance_mm: float = 0.30,
 ) -> Tuple[bool, str]:
     """Validate that new tracks/vias do not cause shorts, clearance, keepout, or boundary violations."""
-    tol = 1e-3
+    # Strictly tighter than DRCEngine clearance threshold (1e-4) so approved routes pass full-board DRC
+    tol = 5e-5
     hole_to_hole_mm = 0.25
     hole_clearance_mm = 0.25
     board_layers = board.copper_layers or ["F.Cu", "B.Cu"]
@@ -253,8 +254,13 @@ def validate_route(
                 if err:
                     return False, err
 
-    # Validate each new via
-    for via in new_vias:
+    # Validate each new via (and hole-to-hole against other new vias in the same route)
+    for idx_v, via in enumerate(new_vias):
+        for other_new_v in new_vias[idx_v + 1 :]:
+            c_dist = math.hypot(via.x_mm - other_new_v.x_mm, via.y_mm - other_new_v.y_mm)
+            h_dist = c_dist - (via.drill_mm / 2.0 + other_new_v.drill_mm / 2.0)
+            if h_dist < hole_to_hole_mm - tol:
+                return False, f"Hole-to-hole clearance violation ({h_dist:.3f}mm < {hole_to_hole_mm:.3f}mm) between new vias"
         via_poly = _via_polygon(via)
         v_layers = _via_layers(via, board_layers)
 

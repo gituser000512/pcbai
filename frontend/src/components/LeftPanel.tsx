@@ -9,7 +9,6 @@ import {
   Sparkles,
   Paperclip,
   ArrowRight,
-  Clock,
   Minus,
   AlertTriangle,
   Info,
@@ -22,6 +21,7 @@ import type {
   GeometryData,
   Solution,
   SelectedBoardObject,
+  AutoFixProposal,
 } from "../types";
 import type { CooperChatMessage } from "./PCBWorkspace";
 
@@ -35,6 +35,9 @@ export interface LeftPanelProps {
   boardIssues?: BoardIssuesReport | null;
   isAutoFixing?: boolean;
   onAutoFix?: (solutionId?: string) => void;
+  autoFixPreview?: { solutionId?: string; proposed_modifications: AutoFixProposal[] } | null;
+  onPreviewAutoFix?: (solutionId?: string) => void;
+  onCancelAutoFixPreview?: () => void;
   selectedRevIdx: number;
   onSelectRevIdx: (idx: number) => void;
   selectedNet: string | null;
@@ -61,12 +64,6 @@ const RoutingIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
     <path d="M4 6H9C10.6569 6 12 7.34315 12 9V15C12 16.6569 13.3431 18 15 18H20" stroke="#F59E0B" strokeWidth="2.2" strokeLinecap="round" />
     <circle cx="4" cy="6" r="2.2" fill="#F59E0B" />
     <circle cx="20" cy="18" r="2.2" fill="#F59E0B" />
-  </svg>
-);
-
-const NetIcon = ({ className = "w-3.5 h-3.5 text-slate-400" }: { className?: string }) => (
-  <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-    <path d="M5 6v12M19 6v12M5 12h14" strokeLinecap="round" />
   </svg>
 );
 
@@ -101,6 +98,9 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   boardIssues = null,
   isAutoFixing = false,
   onAutoFix,
+  autoFixPreview = null,
+  onPreviewAutoFix,
+  onCancelAutoFixPreview,
   selectedRevIdx,
   onSelectRevIdx,
   selectedNet,
@@ -161,13 +161,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
       if (upper === "GND" || upper === "VSS" || upper === "0V" || upper.includes("GROUND")) {
         ground.push(n);
       } else if (
-        upper.includes("3V3") ||
-        upper.includes("VBUS") ||
-        upper.includes("VCC") ||
-        upper.includes("VDD") ||
-        upper.includes("5V") ||
-        upper.includes("12V") ||
-        upper.includes("PWR") ||
+        /(^|[^A-Z0-9])(\+?\d+V\d*|VCC|VDD|VDDP|VEXT|VBAT|VSYS|VIN|VBUS|AVDD|DVDD|IOVDD|PWR)/.test(upper) ||
         upper.startsWith("+")
       ) {
         power.push(n);
@@ -232,27 +226,29 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
       }));
   }, [allNetsList]);
 
-  // 3. Dynamic Copper Planes & Regions Analysis
+  // 3. Dynamic Copper Planes & Regions Analysis across ALL copper layers
   const zoneAnalysis = useMemo(() => {
     const zones = geometry.zones || [];
     const gndZones = zones.filter((z) => z.net_name.toUpperCase().includes("GND"));
-    const fCuCount = gndZones.reduce(
-      (acc, z) => acc + z.polygons.filter((p) => p.layer === "F.Cu").length,
-      0
-    );
-    const bCuCount = gndZones.reduce(
-      (acc, z) => acc + z.polygons.filter((p) => p.layer === "B.Cu").length,
-      0
-    );
+    const layerCounts: Record<string, number> = {};
+    (geometry.layers || []).forEach((lyr) => {
+      layerCounts[lyr] = gndZones.reduce(
+        (acc, z) => acc + z.polygons.filter((p) => p.layer === lyr).length,
+        0
+      );
+    });
+    const layerSummaryParts = Object.entries(layerCounts)
+      .filter(([, cnt]) => cnt > 0)
+      .map(([lyr, cnt]) => `${cnt} region${cnt !== 1 ? "s" : ""} on ${lyr}`);
     return {
       totalZones: zones.length,
       gndZonesCount: gndZones.length,
-      fCuCount,
-      bCuCount,
+      layerCounts,
+      layerSummaryText: layerSummaryParts.join(", "),
       hasGndPlane: gndZones.length > 0,
       primaryPlaneNet: gndZones[0]?.net_name || "GND",
     };
-  }, [geometry.zones]);
+  }, [geometry.zones, geometry.layers]);
 
   // 4. Dynamic Net Classes Analysis
   const netClassesAnalysis = useMemo(() => {
@@ -304,7 +300,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
         text: v.description,
         netId: v.net_name || (v.net_id ? `Net ${v.net_id}` : undefined),
         pinIds: v.items && v.items.length > 0 ? v.items.join(", ") : undefined,
-        componentRef: v.items && v.items.length > 0 ? v.items[0].split(/[\.\-]/)[0] : undefined,
+        componentRef: v.items && v.items.length > 0 ? v.items[0].split(/[.-]/)[0] : undefined,
       });
     });
 
@@ -312,7 +308,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
     const activeSol = solutions[selectedRevIdx] || solutions[0];
     const failedAttempts = activeSol?.failed_attempts || [];
     const airwires = activeGeometry.ratsnest || [];
-    airwires.slice(0, 10).forEach((rw, i) => {
+    airwires.slice(0, 50).forEach((rw, i) => {
       const matchedFail = failedAttempts.find(
         (fa) =>
           fa.net_id === rw.net_id ||
@@ -340,6 +336,18 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
           : ["Click Auto-Fix to route this missing connection automatically."],
       });
     });
+    if (airwires.length > 50) {
+      list.push({
+        id: "airwire-overflow",
+        type: "warning",
+        phase: "Unrouted",
+        rule: "ROUTING_UNCONNECTED_AIRWIRE",
+        title: `MORE_UNCONNECTED_AIRWIRES (+${airwires.length - 50})`,
+        text: `${airwires.length - 50} additional unrouted airwires detected (${airwires.length} total). Use Multi-Seed or Auto-Fix to attempt remaining connections.`,
+        canAutoFix: true,
+        fixCategory: "auto_fixable",
+      });
+    }
 
     // C. Overlapping Pins on Same Net (e.g. Shielding / Dual-pad ground pins)
     const padMap = new Map<string, { ref: string; id: string; net_name: string }[]>();
@@ -487,6 +495,10 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
         length_mm: lengthMm,
         duration: durationStr,
         strategyName: s.strategy_name,
+        seed: s.seed,
+        completionPct: Math.round(s.metrics?.completion_percentage ?? 0),
+        drcCount: s.metrics?.drc_violation_count ?? 0,
+        selectionReason: s.selection_reason,
         isWinner: s.is_winner,
       };
     });
@@ -521,10 +533,16 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
     onSendChatMessage(prompt);
   };
 
-  const totalNetsCount = analysis?.analysis?.nets?.total_count ?? activeBoard.net_count ?? allNetsList.length;
-  const dimW = (analysis as any)?.dimensions?.width_mm || activeBoard.dimensions.width_mm || 0;
-  const dimH = (analysis as any)?.dimensions?.height_mm || activeBoard.dimensions.height_mm || 0;
-  const boardDimStr = `${dimW.toFixed(1)} x ${dimH.toFixed(1)} mm`;
+  const totalNetsCount = analysis?.analysis?.nets?.total_count || activeBoard.net_count || allNetsList.length;
+  const effWidth =
+    activeBoard.dimensions?.width_mm > 0
+      ? activeBoard.dimensions.width_mm
+      : (analysis?.analysis?.dimensions?.width_mm ?? geometry.boundary?.width ?? 0);
+  const effHeight =
+    activeBoard.dimensions?.height_mm > 0
+      ? activeBoard.dimensions.height_mm
+      : (analysis?.analysis?.dimensions?.height_mm ?? geometry.boundary?.height ?? 0);
+  const boardDimStr = `${effWidth.toFixed(1)} x ${effHeight.toFixed(1)} mm`;
   const copperLayersStr = geometry.layers.join(", ");
 
   return (
@@ -604,61 +622,66 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                     <div
                       key={rev.id}
                       onClick={() => onSelectRevIdx(rev.index)}
-                      className="relative flex items-center justify-between py-1 px-1.5 rounded cursor-pointer hover:bg-[#141C2B] transition-colors group"
+                      className="relative flex flex-col gap-1 py-1.5 px-2 rounded cursor-pointer hover:bg-[#141C2B] transition-colors group"
                     >
                       {/* Bullseye on timeline line for active revision */}
                       {isSelected && (
-                        <div className="absolute -left-[19px] top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#0B0F19] border-2 border-[#EA580C] flex items-center justify-center">
+                        <div className="absolute -left-[19px] top-3 w-3.5 h-3.5 rounded-full bg-[#0B0F19] border-2 border-[#EA580C] flex items-center justify-center">
                           <div className="w-1.5 h-1.5 rounded-full bg-[#EA580C]" />
                         </div>
                       )}
 
-                      {/* Revision Badge + Strategy Tag */}
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className={`text-[11px] font-mono font-bold px-1.5 py-0.5 rounded border transition-colors shrink-0 ${
-                            isSelected
-                              ? "bg-[#EA580C]/15 border-[#EA580C] text-[#EA580C]"
-                              : "bg-[#182030] border-[#222B3F] text-slate-400 group-hover:text-slate-300"
-                          }`}
-                        >
-                          # {rev.revNumber}
-                        </span>
-                        {rev.strategyName && (
+                      {/* Top row: Revision + Strategy + Best/Completion */}
+                      <div className="flex items-center justify-between gap-1.5 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
                           <span
-                            className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#141D2E] text-slate-300 border border-[#22304A] truncate max-w-[82px]"
-                            title={rev.strategyName}
+                            className={`text-[11px] font-mono font-bold px-1.5 py-0.5 rounded border transition-colors shrink-0 ${
+                              isSelected
+                                ? "bg-[#EA580C]/15 border-[#EA580C] text-[#EA580C]"
+                                : "bg-[#182030] border-[#222B3F] text-slate-400 group-hover:text-slate-300"
+                            }`}
                           >
-                            {rev.strategyName}
+                            # {rev.revNumber}
                           </span>
-                        )}
-                        {rev.isWinner && (
-                          <span className="text-[9px] font-bold uppercase tracking-wider px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
-                            Best
+                          {rev.strategyName && (
+                            <span
+                              className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#141D2E] text-slate-300 border border-[#22304A] truncate"
+                              title={`${rev.strategyName}${rev.seed ? ` (seed=${rev.seed})` : ""}${rev.selectionReason ? ` — ${rev.selectionReason}` : ""}`}
+                            >
+                              {rev.strategyName}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {rev.isWinner && (
+                            <span className="text-[9px] font-bold uppercase tracking-wider px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                              Best
+                            </span>
+                          )}
+                          <span className="text-[11px] font-semibold text-slate-200" title="Completion %">
+                            {rev.completionPct}%
                           </span>
-                        )}
+                        </div>
                       </div>
 
-                      {/* Metrics: Nets, Vias, Length, Duration */}
-                      <div className="flex items-center gap-3 text-[12px] font-medium text-slate-300">
-                        <span className="flex items-center gap-1">
-                          <NetIcon />
-                          <span>{rev.nets}</span>
+                      {/* Bottom row: DRC, Vias, Length */}
+                      <div className="flex items-center flex-wrap gap-x-3 gap-y-0.5 text-[11px] font-medium text-slate-300 pl-0.5">
+                        <span
+                          className={`whitespace-nowrap ${rev.drcCount > 0 ? "text-amber-400" : "text-emerald-400"}`}
+                          title="DRC Violations"
+                        >
+                          {rev.drcCount} DRC
                         </span>
-                        <span className="flex items-center gap-1">
+                        <span className="flex items-center gap-1 whitespace-nowrap">
                           <ViaMetricIcon />
                           <span>{rev.vias}</span>
                         </span>
-                        <span className="flex items-center gap-1 font-mono">
+                        <span className="flex items-center gap-1 font-mono whitespace-nowrap">
                           <TraceIcon />
                           <span>
                             {rev.length_mm}
                             <sup className="text-[9px] text-slate-400 ml-0.5">mm</sup>
                           </span>
-                        </span>
-                        <span className="flex items-center gap-1 text-slate-400">
-                          <Clock className="w-3 h-3 text-slate-400" />
-                          <span>{rev.duration}</span>
                         </span>
                       </div>
                     </div>
@@ -706,18 +729,62 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
         {anomaliesOpen && (
           <div className="px-3 pb-3 space-y-2.5 max-h-72 overflow-y-auto">
             {hasRoutingRun && autoFixableCount > 0 && onAutoFix && (
-              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#0D1A26] border border-emerald-500/30">
-                <div className="text-[11px] text-emerald-300 font-medium">
-                  {autoFixableCount} auto-fixable issue(s)
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#0D1A26] border border-emerald-500/30">
+                  <div className="text-[11px] text-emerald-300 font-medium">
+                    {autoFixableCount} auto-fixable issue(s)
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isAutoFixing}
+                    onClick={() => {
+                      const targetSolId = solutions[selectedRevIdx]?.id || solutions[0]?.id;
+                      if (onPreviewAutoFix) {
+                        onPreviewAutoFix(targetSolId);
+                      } else {
+                        onAutoFix(targetSolId);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                  >
+                    {isAutoFixing ? "Fixing..." : onPreviewAutoFix ? "Preview Auto-Fix" : "Auto-Fix All"}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={isAutoFixing}
-                  onClick={() => onAutoFix(solutions[selectedRevIdx]?.id || solutions[0]?.id)}
-                  className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-semibold transition-colors cursor-pointer"
-                >
-                  {isAutoFixing ? "Fixing..." : "Auto-Fix All"}
-                </button>
+                {autoFixPreview && (
+                  <div className="p-2.5 rounded-lg bg-[#11192B] border border-amber-500/40 space-y-2 text-[11px]">
+                    <div className="font-semibold text-amber-300">
+                      Proposed Modifications (Approval Required)
+                    </div>
+                    {autoFixPreview.proposed_modifications.length === 0 ? (
+                      <div className="text-slate-400">No safe automated modifications pending.</div>
+                    ) : (
+                      <ul className="space-y-1 text-slate-200 list-disc pl-4">
+                        {autoFixPreview.proposed_modifications.map((p, pi) => (
+                          <li key={pi}>
+                            <strong>{p.title}</strong> — {p.expected_effect}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={isAutoFixing || autoFixPreview.proposed_modifications.length === 0}
+                        onClick={() => onAutoFix(autoFixPreview.solutionId)}
+                        className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold"
+                      >
+                        {isAutoFixing ? "Applying..." : "Approve & Apply"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onCancelAutoFixPreview?.()}
+                        className="px-2.5 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-200"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
             {!hasRoutingRun ? (
@@ -863,10 +930,10 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                 <ul className="space-y-2 list-disc pl-4 text-slate-300">
                   <li>
                     <strong className="text-slate-100">Dimensions / layers:</strong> {boardDimStr},{" "}
-                    {copperLayersStr} copper layers
+                    {copperLayersStr} copper layers ({geometry.layers.length} layer{geometry.layers.length !== 1 ? "s" : ""})
                     {zoneAnalysis.hasGndPlane ? (
                       <>
-                        , both currently Signal type with a{" "}
+                        , with{" "}
                         <button
                           type="button"
                           onClick={() => onSelectNet(zoneAnalysis.primaryPlaneNet)}
@@ -874,7 +941,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                         >
                           {zoneAnalysis.primaryPlaneNet}
                         </button>{" "}
-                        plane already poured ({zoneAnalysis.fCuCount} region{zoneAnalysis.fCuCount !== 1 ? "s" : ""} on F.Cu, {zoneAnalysis.bCuCount} on B.Cu)
+                        plane poured ({zoneAnalysis.layerSummaryText || `${zoneAnalysis.gndZonesCount} zone(s)`})
                       </>
                     ) : zoneAnalysis.totalZones > 0 ? (
                       `, with ${zoneAnalysis.totalZones} copper zone(s) poured across ${copperLayersStr}`
@@ -1083,7 +1150,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                   value={chatInput}
                   onChange={(e) => onChatInputChange(e.target.value)}
                   placeholder="Ask Nexus about your board"
-                  className="flex-1 bg-transparent text-[13px] text-slate-200 placeholder-slate-500 focus:outline-none"
+                  className="flex-1 min-w-0 bg-transparent text-[13px] text-slate-200 placeholder-slate-500 focus:outline-none"
                 />
                 <button
                   type="submit"

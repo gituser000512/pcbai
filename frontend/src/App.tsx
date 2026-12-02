@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { useState, useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -6,6 +5,7 @@ import type {
   BoardMetadata,
   BoardAnalysis,
   BoardIssuesReport,
+  AutoFixProposal,
   JobStatus,
   Solution,
   GeometryData,
@@ -68,8 +68,13 @@ export default function App() {
   const [geometry, setGeometry] = useState<GeometryData | null>(null);
   const [solutionGeometry, setSolutionGeometry] = useState<GeometryData | null>(null);
   const [solutions, setSolutions] = useState<Solution[]>([]);
+  const [activeSolutionId, setActiveSolutionId] = useState<string | null>(null);
   const [boardIssues, setBoardIssues] = useState<BoardIssuesReport | null>(null);
   const [isAutoFixing, setIsAutoFixing] = useState<boolean>(false);
+  const [autoFixPreview, setAutoFixPreview] = useState<{
+    solutionId?: string;
+    proposed_modifications: AutoFixProposal[];
+  } | null>(null);
   const [samples, setSamples] = useState<SampleBoard[]>([]);
 
   // Real backend routing parameters (RouteRequest)
@@ -116,13 +121,23 @@ export default function App() {
   } | null>(null);
 
   const pollIntervalRef = useRef<any>(null);
+  const streamCleanupRef = useRef<(() => void) | null>(null);
+  const showLegacyStepFlow = false as boolean;
 
   useEffect(() => {
     loadInitialData();
     return () => {
       if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+      if (streamCleanupRef.current) streamCleanupRef.current();
     };
   }, []);
+
+  useEffect(() => {
+    if (!statusMessage || isRouting) return;
+    const timeoutMs = statusMessage.type === "error" ? 6000 : 2500;
+    const t = setTimeout(() => setStatusMessage(null), timeoutMs);
+    return () => clearTimeout(t);
+  }, [statusMessage, isRouting]);
 
   const loadInitialData = async () => {
     try {
@@ -181,6 +196,7 @@ export default function App() {
         try {
           const sols = await api.fetchSolutions(boardId);
           setSolutions(sols);
+          setActiveSolutionId(sols[0]?.id || null);
           if (sols.length > 0) {
             const solGeo = await api.fetchBoardGeometry(boardId, sols[0].id);
             setSolutionGeometry(solGeo);
@@ -212,9 +228,10 @@ export default function App() {
     }
 
     const pcbFile = files[0];
-    if (!pcbFile.name.toLowerCase().endsWith(".kicad_pcb")) {
+    const lowerPcbName = pcbFile.name.toLowerCase();
+    if (!lowerPcbName.endsWith(".kicad_pcb") && !lowerPcbName.endsWith(".zip")) {
       setStatusMessage({
-        text: "Please upload one .kicad_pcb file at a time.",
+        text: "Please upload a .kicad_pcb file or a KiCad project .zip archive.",
         type: "error",
       });
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -347,131 +364,160 @@ export default function App() {
   const handleStartRouting = async () => {
     if (!selectedBoardId || isRouting) return;
     try {
+      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+      if (streamCleanupRef.current) {
+        streamCleanupRef.current();
+        streamCleanupRef.current = null;
+      }
+
       setIsRouting(true);
       markStepDone(3);
       setCurrentStep(4);
       setActiveView("workspace");
-      setStatusMessage({ text: "Submitting PCB routing job...", type: "info" });
+      setJobStatus({
+        id: "",
+        board_id: selectedBoardId,
+        status: "ROUTING",
+        progress_percentage: 0,
+        phase: "ROUTING",
+        phase_message: "Initializing copper autorouting engine...",
+        created_at: Date.now() / 1000,
+        updated_at: Date.now() / 1000,
+        logs: [],
+        metrics: {},
+      });
+      setJobLogs([]);
+      setStatusMessage({ text: "Routing started (0%)...", type: "info" });
+
+      const finalizeRoutingPayload = async (payload: {
+        safety_status?: string;
+        status?: string;
+        no_safe_revision_reason?: string | null;
+        message?: string;
+        solution_id?: string | null;
+        failed_attempts?: Array<{ net_name: string; from_ref: string; from_pad: string; to_ref: string; to_pad: string; reason: string }>;
+        revisions?: Array<{ strategy_name: string; completion_percentage: number; via_count: number; wire_length_mm: number; is_winner: boolean }>;
+        solution?: any;
+      }) => {
+        setIsRouting(false);
+        if (payload.safety_status === "NO_SAFE_REVISION_AVAILABLE" || payload.status === "no_safe_revision_available") {
+          const rejectMsg = payload.no_safe_revision_reason || payload.message || "NO_SAFE_REVISION_AVAILABLE";
+          setStatusMessage({ text: `Routing rejected (unsafe revisions): ${rejectMsg}`, type: "error" });
+          setChatMessages((prev) => [
+            ...prev,
+            {
+              sender: "cooper",
+              text: `### ⚠️ No Safe Revision Available\n${rejectMsg}\n\nNo invalid or shorted copper revision was exported.`,
+              phase: "REJECTED",
+            },
+          ]);
+          return;
+        }
+
+        markStepDone(4);
+        const solId = payload.solution_id || undefined;
+        const [sols, solGeo, issuesRes] = await Promise.all([
+          api.fetchSolutions(selectedBoardId),
+          solId ? api.fetchBoardGeometry(selectedBoardId, solId) : Promise.resolve(null),
+          api.fetchBoardIssues(selectedBoardId, solId).catch(() => null),
+        ]);
+        setSolutions(sols);
+        setActiveSolutionId(sols[0]?.id || null);
+        if (issuesRes) setBoardIssues(issuesRes);
+        if (solGeo) {
+          setSolutionGeometry(solGeo);
+        } else if (sols.length > 0) {
+          const fallbackGeo = await api.fetchBoardGeometry(selectedBoardId, sols[0].id);
+          if (fallbackGeo) setSolutionGeometry(fallbackGeo);
+        }
+        markStepDone(5);
+        setCurrentStep(5);
+        setStatusMessage({ text: payload.message || "Routing completed!", type: "success" });
+
+        const recs: string[] = sols[0]?.recommendations || payload.solution?.recommendations || [];
+        const fails = sols[0]?.failed_attempts || payload.failed_attempts || [];
+        const revs = payload.revisions || [];
+        const revText = revs.length > 1
+          ? "\n\n**Multi-Seed Revision Tournament:**\n" +
+            revs.map((rv) => `• \`${rv.strategy_name}\`${rv.is_winner ? " ★ **Winner**" : ""}: ${rv.completion_percentage}% complete, ${rv.via_count} vias, ${rv.wire_length_mm} mm`).join("\n")
+          : "";
+        const recText = recs.length > 0
+          ? "\n\n**Suggestions & Recommendations:**\n" + recs.map((r: string) => `• ${r}`).join("\n")
+          : "";
+        const failText = fails.length > 0
+          ? "\n\n**Unrouted Connections & Reasons:**\n" +
+            fails.map((f) => `• \`${f.net_name}\` (${f.from_ref}.${f.from_pad} → ${f.to_ref}.${f.to_pad}): ${f.reason}`).join("\n")
+          : "";
+        const assistantSummary = `### ⚡ Routing Assessment (${sols[0]?.id || solId || "Rev 1"})\n${payload.message || "Routing complete."}${revText}${failText}${recText}`;
+        setChatMessages((prev) => [
+          ...prev,
+          { sender: "cooper", text: assistantSummary, phase: "COMPLETED" },
+        ]);
+      };
 
       const res = await api.routeBoard(selectedBoardId, {
         strategy: routeStrategy,
         max_passes: maxPasses,
         threads,
+        async_mode: true,
       });
       const jId = res.job?.id;
       setJobStatus(res.job);
       setJobLogs(res.job?.logs || []);
 
-      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+      if (res.safety_status === "NO_SAFE_REVISION_AVAILABLE" || res.status === "no_safe_revision_available") {
+        await finalizeRoutingPayload(res);
+        return;
+      }
 
       if (res.job?.status === "COMPLETED" || res.job?.status === "FAILED" || !jId) {
-        setIsRouting(false);
-        if (res.job?.status !== "FAILED") {
-          markStepDone(4);
-          const solId = res.job?.solution_id;
-          const [sols, solGeo, issuesRes] = await Promise.all([
-            api.fetchSolutions(selectedBoardId),
-            solId
-              ? api.fetchBoardGeometry(selectedBoardId, solId)
-              : Promise.resolve(null),
-            api.fetchBoardIssues(selectedBoardId, solId || undefined).catch(() => null),
-          ]);
-          setSolutions(sols);
-          if (issuesRes) setBoardIssues(issuesRes);
-          if (solGeo) {
-            setSolutionGeometry(solGeo);
-          } else if (sols.length > 0) {
-            const fallbackGeo = await api.fetchBoardGeometry(selectedBoardId, sols[0].id);
-            if (fallbackGeo) setSolutionGeometry(fallbackGeo);
-          }
-          markStepDone(5);
-          setCurrentStep(5);
-          setStatusMessage({ text: res.message || "Routing completed!", type: "success" });
-
-          // Surface Multi-Seed Revision summary + suggestions + unrouted reasons in NEXUS AI Assistant chat
-          const recs: string[] = sols[0]?.recommendations || (res as any).solution?.recommendations || [];
-          const fails: Array<{ net_name: string; from_ref: string; from_pad: string; to_ref: string; to_pad: string; reason: string }> =
-            sols[0]?.failed_attempts || (res as any).failed_attempts || [];
-          const revs: Array<{ strategy_name: string; completion_percentage: number; via_count: number; wire_length_mm: number; is_winner: boolean }> =
-            (res as any).revisions || [];
-          const revText = revs.length > 1
-            ? "\n\n**Multi-Seed Revision Tournament:**\n" +
-              revs.map((rv) => `• \`${rv.strategy_name}\`${rv.is_winner ? " ★ **Winner**" : ""}: ${rv.completion_percentage}% complete, ${rv.via_count} vias, ${rv.wire_length_mm} mm`).join("\n")
-            : "";
-          const recText = recs.length > 0
-            ? "\n\n**Suggestions & Recommendations:**\n" + recs.map((r: string) => `• ${r}`).join("\n")
-            : "";
-          const failText = fails.length > 0
-            ? "\n\n**Unrouted Connections & Reasons:**\n" +
-              fails.map((f) => `• \`${f.net_name}\` (${f.from_ref}.${f.from_pad} → ${f.to_ref}.${f.to_pad}): ${f.reason}`).join("\n")
-            : "";
-          const assistantSummary = `### ⚡ Routing Assessment (${sols[0]?.id || solId || "Rev 1"})\n${res.message || "Routing complete."}${revText}${failText}${recText}`;
-          setChatMessages((prev) => [
-            ...prev,
-            { sender: "cooper", text: assistantSummary, phase: "COMPLETED" },
-          ]);
-        } else {
+        if (res.job?.status === "FAILED") {
+          setIsRouting(false);
           setStatusMessage({ text: "Routing job failed.", type: "error" });
+        } else {
+          await finalizeRoutingPayload({ ...res, solution_id: res.job?.solution_id });
         }
         return;
       }
 
-      pollIntervalRef.current = setInterval(async () => {
-        try {
-          const [updatedJob, logsRes] = await Promise.all([
-            api.fetchJob(jId),
-            api.fetchJobLogs(jId),
-          ]);
-          setJobStatus(updatedJob);
-          setJobLogs(logsRes.logs || []);
-
-          if (updatedJob.status === "COMPLETED" || updatedJob.status === "FAILED") {
-            clearInterval(pollIntervalRef.current);
+      // Stream 100% genuine backend progress (0 -> 100%) directly from SSE events
+      const unsub = api.subscribeJobProgress(jId, {
+        onProgress: (updatedJob) => {
+          const pct = Math.max(0, Math.min(99, updatedJob.progress_percentage ?? 0));
+          const msg = updatedJob.phase_message || "Routing copper traces...";
+          setJobStatus({ ...updatedJob, progress_percentage: pct });
+          setJobLogs(updatedJob.logs || []);
+          setStatusMessage({
+            text: `Routing (${pct}%) — ${msg}`,
+            type: "info",
+          });
+        },
+        onComplete: (doneJob, result) => {
+          setJobLogs(doneJob.logs || []);
+          if (doneJob.status === "FAILED" || doneJob.status === "CANCELLED") {
+            setJobStatus(doneJob);
             setIsRouting(false);
-            if (updatedJob.status === "COMPLETED") {
-              markStepDone(4);
-              const [sols, solGeo] = await Promise.all([
-                api.fetchSolutions(selectedBoardId),
-                updatedJob.solution_id
-                  ? api.fetchBoardGeometry(selectedBoardId, updatedJob.solution_id)
-                  : Promise.resolve(null),
-              ]);
-              setSolutions(sols);
-              if (solGeo) setSolutionGeometry(solGeo);
-              markStepDone(5);
-              setCurrentStep(5);
-              setStatusMessage({
-                text: "Routing finished. Review validation results before exporting.",
-                type: "success",
-              });
-
-              // Surface suggestions & recommendations (and any unrouted reasons) in NEXUS AI Assistant chat
-              const recs: string[] = sols[0]?.recommendations || [];
-              const fails: Array<{ net_name: string; from_ref: string; from_pad: string; to_ref: string; to_pad: string; reason: string }> =
-                sols[0]?.failed_attempts || [];
-              const recText = recs.length > 0
-                ? "\n\n**Suggestions & Recommendations:**\n" + recs.map((r: string) => `• ${r}`).join("\n")
-                : "";
-              const failText = fails.length > 0
-                ? "\n\n**Unrouted Connections & Reasons:**\n" +
-                  fails.map((f) => `• \`${f.net_name}\` (${f.from_ref}.${f.from_pad} → ${f.to_ref}.${f.to_pad}): ${f.reason}`).join("\n")
-                : "";
-              const assistantSummary = `### ⚡ Routing Assessment (${sols[0]?.id || updatedJob.solution_id || "Rev 1"})\nRouting finished. Review validation results.${failText}${recText}`;
-              setChatMessages((prev) => [
-                ...prev,
-                { sender: "cooper", text: assistantSummary, phase: "COMPLETED" },
-              ]);
-            } else {
-              setStatusMessage({
-                text: `Routing failed: ${updatedJob.error_message || "Unknown error"}`,
-                type: "error",
-              });
-            }
+            setStatusMessage({
+              text: `Routing failed: ${doneJob.error_message || "Unknown error"}`,
+              type: "error",
+            });
+          } else {
+            setJobStatus({ ...doneJob, progress_percentage: 100 });
+            const payload = result || {
+              status: "completed",
+              solution_id: doneJob.solution_id,
+              message: doneJob.phase_message || "Routing finished.",
+            };
+            void finalizeRoutingPayload(payload);
           }
-        } catch (e) {
-          console.error("Polling error", e);
-        }
-      }, 1000);
+        },
+        onError: (errMsg) => {
+          setIsRouting(false);
+          setStatusMessage({ text: `Routing stream error: ${errMsg}`, type: "error" });
+        },
+      });
+
+      streamCleanupRef.current = unsub;
     } catch (err: any) {
       setIsRouting(false);
       setStatusMessage({ text: `Failed to start routing: ${err.message}`, type: "error" });
@@ -488,6 +534,7 @@ export default function App() {
     try {
       const res = await api.sendAgentMessage(selectedBoardId, userMsg, {
         conversation_id: cooperConversationId || undefined,
+        solution_id: activeSolutionId || solutions[0]?.id || undefined,
       });
       if (res.conversation_id) setCooperConversationId(res.conversation_id);
       setChatMessages((prev) => [
@@ -512,11 +559,30 @@ export default function App() {
     }
   };
 
+  const handlePreviewAutoFix = async (solutionId?: string) => {
+    if (!selectedBoardId || isAutoFixing) return;
+    try {
+      setStatusMessage({ text: "Analyzing proposed automated repairs (preview)...", type: "info" });
+      const prevRes = await api.previewBoardAutoFix(selectedBoardId, solutionId);
+      setAutoFixPreview({
+        solutionId,
+        proposed_modifications: prevRes.proposed_modifications || [],
+      });
+      setStatusMessage({
+        text: `Preview ready (${(prevRes.proposed_modifications || []).length} proposed modification(s)). Approve to apply.`,
+        type: "info",
+      });
+    } catch (err: any) {
+      setStatusMessage({ text: `Auto-Fix preview failed: ${err?.message || "Unknown error"}`, type: "error" });
+    }
+  };
+
   const handleAutoFix = async (solutionId?: string) => {
     if (!selectedBoardId || isAutoFixing) return;
     try {
       setIsAutoFixing(true);
-      setStatusMessage({ text: "Running Multi-Seed Auto-Fix and validating DRC...", type: "info" });
+      setAutoFixPreview(null);
+      setStatusMessage({ text: "Applying approved Auto-Fix repairs and validating DRC...", type: "info" });
       const fixRes = await api.applyBoardAutoFix(selectedBoardId, solutionId);
       const [sols, solGeo, issuesRes] = await Promise.all([
         api.fetchSolutions(selectedBoardId),
@@ -686,7 +752,7 @@ export default function App() {
       )}
 
       {/* PERSISTENT GUIDED WORKFLOW STEPPER */}
-      {false && !isWorkspaceActive && (selectedBoardId || activeView === "workspace") && (
+      {showLegacyStepFlow && !isWorkspaceActive && (selectedBoardId || activeView === "workspace") && (
         <WorkflowStepper
           currentStep={currentStep}
           completedSteps={completedSteps}
@@ -698,23 +764,25 @@ export default function App() {
         />
       )}
 
-      {/* STATUS BANNER */}
-      {statusMessage && (
+      {/* FLOATING AUTO-DISMISSING TOAST (only shown briefly outside active workspace routing bar) */}
+      {statusMessage && (!isWorkspaceActive || !isRouting) && (
         <div
-          className={`px-4 py-1.5 text-[11px] font-mono-tech border-b border-[#34352F] flex items-center justify-between ${
+          className={`fixed bottom-4 right-4 z-50 max-w-sm rounded-lg px-3.5 py-2 text-[12px] font-medium shadow-lg border flex items-center gap-3 transition-opacity ${
             statusMessage.type === "error"
-              ? "bg-[#E05252]/10 text-[#E05252]"
+              ? "bg-[#1F1215] border-[#EF4444]/60 text-[#FCA5A5]"
               : statusMessage.type === "success"
-              ? "bg-[#C7E66B]/10 text-[#C7E66B]"
-              : "bg-[#191A17] text-[#B7A477]"
+              ? "bg-[#0F1F18] border-[#10B981]/50 text-[#6EE7B7]"
+              : "bg-[#0F172A] border-slate-700 text-slate-200"
           }`}
         >
-          <span>{statusMessage.text}</span>
+          <span className="truncate">{statusMessage.text}</span>
           <button
+            type="button"
             onClick={() => setStatusMessage(null)}
-            className="text-[#A6A69A] hover:text-[#F1EFE7]"
+            aria-label="Close notification"
+            className="text-slate-400 hover:text-white text-[11px] shrink-0"
           >
-            DISMISS
+            ✕
           </button>
         </div>
       )}
@@ -765,17 +833,17 @@ export default function App() {
                     <Upload className="w-4 h-4 text-[var(--accent-primary)]" />
                   </div>
                   <h2 className="text-[17px] font-semibold text-[var(--text-primary)]">
-                    Upload a KiCad PCB file (.kicad_pcb)
+                    Upload a KiCad PCB or Project ZIP
                   </h2>
                   <p className="text-[13px] text-[var(--text-secondary)] mt-1 mb-5">
-                    Select or drop a single <code className="font-mono-tech text-[var(--text-primary)]">.kicad_pcb</code> file.
+                    Select or drop a <code className="font-mono-tech text-[var(--text-primary)]">.kicad_pcb</code> file or complete KiCad project <code className="font-mono-tech text-[var(--text-primary)]">.zip</code> archive.
                   </p>
                 </div>
 
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".kicad_pcb"
+                  accept=".kicad_pcb,.zip"
                   onChange={(e) => processFiles(e.target.files)}
                   className="hidden"
                 />
@@ -964,6 +1032,9 @@ export default function App() {
             boardIssues={boardIssues}
             isAutoFixing={isAutoFixing}
             onAutoFix={handleAutoFix}
+            autoFixPreview={autoFixPreview}
+            onPreviewAutoFix={handlePreviewAutoFix}
+            onCancelAutoFixPreview={() => setAutoFixPreview(null)}
             jobStatus={jobStatus}
             jobLogs={jobLogs}
             isRouting={isRouting}
@@ -985,6 +1056,7 @@ export default function App() {
             onSendChatMessage={handleSendMessage}
             onApprovalDecision={handleApprovalDecision}
             onSelectSolution={async (solId: string) => {
+              setActiveSolutionId(solId);
               try {
                 if (selectedBoardId) {
                   const geo = await api.fetchBoardGeometry(selectedBoardId, solId);
@@ -1045,7 +1117,7 @@ export default function App() {
           </div>
         )}
 
-        {false && activeView === "workspace" && (!activeBoard || !geometry) && (
+        {showLegacyStepFlow && activeView === "workspace" && (!activeBoard || !geometry) && (
           <div className="flex-1 flex flex-col min-h-0">
             {/* Legacy guided workflow retained for non-upload compatibility. */}
             {currentStep === 1 && (
@@ -1054,7 +1126,10 @@ export default function App() {
                   <div className="text-[12px] font-medium uppercase tracking-wider text-[var(--accent-secondary)]">
                     Step 01 · Upload &amp; File Validation
                   </div>
-                  {uploadedInfo ? (
+                  {uploadedInfo ? (() => {
+                    const uInfo = uploadedInfo;
+                    if (!uInfo) return null;
+                    return (
                     <>
                       <h2 className="text-[20px] font-semibold text-[var(--text-primary)]">
                         PCB File Ready for Analysis
@@ -1062,12 +1137,12 @@ export default function App() {
                       <div className="bg-[var(--bg-app)] border border-[var(--bg-hover)] rounded-[10px] p-4 space-y-2.5 text-[13px] font-mono-tech">
                         <div className="flex justify-between">
                           <span className="text-[var(--text-secondary)]">Filename</span>
-                          <span className="text-[var(--text-primary)]">{uploadedInfo.filename}</span>
+                          <span className="text-[var(--text-primary)]">{uInfo.filename}</span>
                         </div>
                         <div className="flex justify-between">
                           <span className="text-[var(--text-secondary)]">File Size</span>
                           <span className="text-[var(--text-primary)]">
-                            {(uploadedInfo.sizeBytes / 1024).toFixed(1)} KB
+                            {(uInfo.sizeBytes / 1024).toFixed(1)} KB
                           </span>
                         </div>
                         <div className="flex justify-between">
@@ -1076,11 +1151,11 @@ export default function App() {
                         </div>
                       </div>
 
-                      {(!uploadedInfo.hasPro || !uploadedInfo.hasDru) && (
+                      {(!uInfo.hasPro || !uInfo.hasDru) && (
                         <div className="bg-[var(--bg-app)] border border-[var(--bg-hover)] rounded-[10px] p-3.5 text-[13px] text-[var(--text-secondary)]">
                           <span className="text-[var(--accent-secondary)] font-medium">Optional files note:</span>{" "}
-                          {!uploadedInfo.hasPro && ".kicad_pro "}
-                          {!uploadedInfo.hasDru && ".kicad_dru "}
+                          {!uInfo.hasPro && ".kicad_pro "}
+                          {!uInfo.hasDru && ".kicad_dru "}
                           not attached. You can still proceed—PCB AI will extract all geometry,
                           nets, and pads directly from <code className="font-mono-tech text-[var(--text-primary)]">.kicad_pcb</code>.
                         </div>
@@ -1095,7 +1170,8 @@ export default function App() {
                         <ArrowRight className="w-4 h-4" />
                       </button>
                     </>
-                  ) : (
+                    );
+                  })() : (
                     <div className="space-y-4">
                       <h2 className="text-[20px] font-semibold text-[var(--text-primary)]">
                         No Active PCB Project
@@ -1183,10 +1259,15 @@ export default function App() {
             )}
 
             {/* STEP 02: ANALYZE BOARD */}
-            {currentStep === 2 && activeBoard && geometry && analysis && (
+            {currentStep === 2 && activeBoard && geometry && analysis && (() => {
+              const boardObj = activeBoard;
+              const geomObj = geometry;
+              const anaObj = analysis;
+              if (!boardObj || !geomObj || !anaObj) return null;
+              return (
               <div className="flex-1 flex flex-col lg:flex-row min-h-0">
                 <div className="flex-1 p-3 min-h-[460px]">
-                  <PCBViewer geometry={geometry} title="BOARD GEOMETRY" badge="ANALYZED" badgeTone="champagne" />
+                  <PCBViewer geometry={geomObj} title="BOARD GEOMETRY" badge="ANALYZED" badgeTone="champagne" />
                 </div>
                 <aside className="w-full lg:w-[380px] shrink-0 bg-[#191A17] border-t lg:border-t-0 lg:border-l border-[#34352F] p-5 flex flex-col justify-between overflow-y-auto">
                   <div className="space-y-5">
@@ -1195,7 +1276,7 @@ export default function App() {
                         STEP 02 // BOARD ANALYSIS
                       </div>
                       <h2 className="text-[16px] font-semibold text-[#F1EFE7] mt-1">
-                        {activeBoard.filename}
+                        {boardObj.filename}
                       </h2>
                     </div>
 
@@ -1203,8 +1284,8 @@ export default function App() {
                       <div className="flex justify-between">
                         <span className="text-[#A6A69A]">Dimensions</span>
                         <span className="font-mono-tech">
-                          {analysis.analysis.dimensions.width_mm.toFixed(1)} ×{" "}
-                          {analysis.analysis.dimensions.height_mm.toFixed(1)} mm
+                          {anaObj.analysis.dimensions.width_mm.toFixed(1)} ×{" "}
+                          {anaObj.analysis.dimensions.height_mm.toFixed(1)} mm
                         </span>
                       </div>
                       <div className="flex justify-between">
@@ -1212,28 +1293,28 @@ export default function App() {
                           Routing Layers <TermTooltip term="Routing layers" />
                         </span>
                         <span className="font-mono-tech">
-                          {analysis.analysis.layers.copper_layer_count} (
-                          {analysis.analysis.layers.copper_layers.join(", ")})
+                          {anaObj.analysis.layers.copper_layer_count} (
+                          {anaObj.analysis.layers.copper_layers.join(", ")})
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-[#A6A69A]">Components & Footprints</span>
                         <span className="font-mono-tech">
-                          {analysis.analysis.components.total_count}
+                          {anaObj.analysis.components.total_count}
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-[#A6A69A]">
                           Total Nets <TermTooltip term="Nets" />
                         </span>
-                        <span className="font-mono-tech">{analysis.analysis.nets.total_count}</span>
+                        <span className="font-mono-tech">{anaObj.analysis.nets.total_count}</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-[#A6A69A]">
                           Unconnected Connections <TermTooltip term="Unconnected connections" />
                         </span>
                         <span className="font-mono-tech text-[#C7E66B]">
-                          {analysis.analysis.nets.total_connections_needed}
+                          {anaObj.analysis.nets.total_connections_needed}
                         </span>
                       </div>
                       <div className="flex justify-between">
@@ -1242,8 +1323,8 @@ export default function App() {
                           <TermTooltip term="Vias" />
                         </span>
                         <span className="font-mono-tech">
-                          {analysis.analysis.existing_routing.track_count} /{" "}
-                          {analysis.analysis.existing_routing.via_count}
+                          {anaObj.analysis.existing_routing.track_count} /{" "}
+                          {anaObj.analysis.existing_routing.via_count}
                         </span>
                       </div>
                       <div className="flex justify-between">
@@ -1251,7 +1332,7 @@ export default function App() {
                           HPWL Estimate <TermTooltip term="HPWL" />
                         </span>
                         <span className="font-mono-tech">
-                          {analysis.placement.hpwl_mm.toFixed(1)} mm
+                          {anaObj.placement.hpwl_mm.toFixed(1)} mm
                         </span>
                       </div>
                       <div className="flex justify-between">
@@ -1259,7 +1340,7 @@ export default function App() {
                           Initial DRC Issues <TermTooltip term="DRC" />
                         </span>
                         <span className="font-mono-tech text-[#E05252]">
-                          {analysis.drc_summary.total}
+                          {anaObj.drc_summary.total}
                         </span>
                       </div>
                     </div>
@@ -1277,10 +1358,14 @@ export default function App() {
                   </button>
                 </aside>
               </div>
-            )}
+              );
+            })()}
 
             {/* STEP 03: CONFIGURE CONSTRAINTS */}
-            {currentStep === 3 && activeBoard && analysis && (
+            {currentStep === 3 && activeBoard && analysis && (() => {
+              const anaObj = analysis;
+              if (!anaObj) return null;
+              return (
               <div className="flex-1 max-w-3xl w-full mx-auto p-6">
                 <div className="bg-[#191A17] border border-[#34352F] p-6 space-y-6">
                   <div>
@@ -1353,7 +1438,7 @@ export default function App() {
                     <div className="bg-[#111210] border border-[#34352F] p-3 text-[11px] font-mono-tech text-[#A6A69A]">
                       Active Copper Layers:{" "}
                       <span className="text-[#F1EFE7]">
-                        {analysis.analysis.layers.copper_layers.join(", ")}
+                        {anaObj.analysis.layers.copper_layers.join(", ")}
                       </span>
                     </div>
                   </div>
@@ -1372,10 +1457,15 @@ export default function App() {
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {/* STEP 04: OPTIMIZE & ROUTE */}
-            {currentStep === 4 && activeBoard && analysis && (
+            {currentStep === 4 && activeBoard && analysis && (() => {
+              const boardObj = activeBoard;
+              const anaObj = analysis;
+              if (!boardObj || !anaObj) return null;
+              return (
               <div className="flex-1 max-w-4xl w-full mx-auto p-6 space-y-6">
                 <div className="bg-[#191A17] border border-[#34352F] p-6 space-y-5">
                   <div className="flex items-center justify-between">
@@ -1406,7 +1496,7 @@ export default function App() {
                     <div className="bg-[#111210] border border-[#34352F] p-3">
                       <div className="text-[10px] text-[#A6A69A] uppercase">Selected Board</div>
                       <div className="font-mono-tech text-[#F1EFE7] truncate mt-0.5">
-                        {activeBoard.filename}
+                        {boardObj.filename}
                       </div>
                     </div>
                     <div className="bg-[#111210] border border-[#34352F] p-3">
@@ -1418,31 +1508,34 @@ export default function App() {
                     <div className="bg-[#111210] border border-[#34352F] p-3">
                       <div className="text-[10px] text-[#A6A69A] uppercase">Unconnected</div>
                       <div className="font-mono-tech text-[#C7E66B] mt-0.5">
-                        {analysis.analysis.nets.total_connections_needed} airwires
+                        {anaObj.analysis.nets.total_connections_needed} airwires
                       </div>
                     </div>
                     <div className="bg-[#111210] border border-[#34352F] p-3">
                       <div className="text-[10px] text-[#A6A69A] uppercase">Routing Engine</div>
-                      <div className="font-mono-tech text-[#B7A477] mt-0.5">Freerouting</div>
+                      <div className="font-mono-tech text-[#B7A477] mt-0.5">NEXUS PathFinder</div>
                     </div>
                   </div>
 
                   {/* Live Job Status & Logs */}
-                  {jobStatus && (
+                  {jobStatus && (() => {
+                    const js = jobStatus;
+                    if (!js) return null;
+                    return (
                     <div className="space-y-3 border-t border-[#34352F] pt-4">
                       <div className="flex items-center justify-between text-[12px] font-mono-tech">
                         <span className="text-[#A6A69A]">
-                          STATUS: <span className="text-[#F1EFE7]">{jobStatus.status}</span> (
-                          {jobStatus.phase})
+                          STATUS: <span className="text-[#F1EFE7]">{js.status}</span> (
+                          {js.phase})
                         </span>
                         <span className="text-[#C7E66B]">
-                          {jobStatus.progress_percentage}%
+                          {js.progress_percentage}%
                         </span>
                       </div>
                       <div className="w-full h-1.5 bg-[#111210]">
                         <div
                           className="h-full bg-[#C7E66B] transition-all duration-300"
-                          style={{ width: `${jobStatus.progress_percentage}%` }}
+                          style={{ width: `${js.progress_percentage}%` }}
                         />
                       </div>
                       <div className="bg-[#111210] border border-[#34352F] p-3 h-44 overflow-y-auto font-mono-tech text-[11px] text-[#A6A69A] space-y-1">
@@ -1458,13 +1551,19 @@ export default function App() {
                         )}
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {/* STEP 05: VALIDATE & EXPORT */}
-            {currentStep === 5 && activeBoard && geometry && latestSolution && (
+            {currentStep === 5 && activeBoard && geometry && latestSolution && (() => {
+              const geomObj = geometry;
+              const solGeomObj = solutionGeometry;
+              if (!geomObj || !solGeomObj) return null;
+              return (
               <div className="flex-1 p-4 space-y-4 overflow-y-auto">
                 <div className="bg-[#191A17] border border-[#34352F] p-4 flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
@@ -1547,11 +1646,11 @@ export default function App() {
                 </div>
 
                 {/* Side-by-Side Original vs Routed */}
-                {solutionGeometry && (
+                {solGeomObj && (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 h-[440px]">
-                    <PCBViewer geometry={geometry} title="ORIGINAL BOARD" badge="BASELINE" compact />
+                    <PCBViewer geometry={geomObj} title="ORIGINAL BOARD" badge="BASELINE" compact />
                     <PCBViewer
-                      geometry={solutionGeometry}
+                      geometry={solGeomObj}
                       title="ROUTED BOARD"
                       badge={validationPassed ? "VALIDATED" : "CHECK DRC"}
                       badgeTone={validationPassed ? "lime" : "danger"}
@@ -1560,7 +1659,8 @@ export default function App() {
                   </div>
                 )}
               </div>
-            )}
+              );
+            })()}
           </div>
         )}
 

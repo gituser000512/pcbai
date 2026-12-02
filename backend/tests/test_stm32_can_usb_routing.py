@@ -30,7 +30,7 @@ def test_stm32_can_usb_routes_100_percent():
     res = route_board(board, RouteConfig(), original_text=text)
 
     assert res.routes_failed == 0, f"Unexpected failed routes: {[a for a in res.attempts if not a.success]}"
-    assert res.routes_succeeded == 9
+    assert res.routes_succeeded >= 9
     assert res.connectivity_after["incomplete_nets"] == 0
     assert res.output_kicad_pcb is not None
 

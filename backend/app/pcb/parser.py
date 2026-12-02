@@ -243,6 +243,7 @@ class PCBBoard:
     design_rules: DesignRules
     pads: List[Pad] = field(default_factory=list)
     zones: List[CopperZone] = field(default_factory=list)
+    version_warning: Optional[str] = None
 
     @property
     def copper_layers(self) -> List[str]:
@@ -286,6 +287,18 @@ class PCBParser:
         ver_node = find_child(raw_sexp, "version")
         if ver_node and len(ver_node) > 1:
             version = str(ver_node[1])
+        version_warning: Optional[str] = None
+        if not version:
+            version_warning = "KiCad version header missing; assuming KiCad 6+ S-expression defaults."
+        else:
+            try:
+                ver_int = int(version)
+                if ver_int < 20210000:
+                    version_warning = (
+                        f"Legacy KiCad PCB version ({version}) detected; some KiCad 6+ features/UUIDs may be absent."
+                    )
+            except ValueError:
+                version_warning = f"Unrecognized KiCad PCB version format ({version})."
         gen_node = find_child(raw_sexp, "generator")
         if gen_node and len(gen_node) > 1:
             generator = str(gen_node[1])
@@ -820,6 +833,7 @@ class PCBParser:
             design_rules=design_rules,
             pads=all_pads,
             zones=zones,
+            version_warning=version_warning,
         )
 
     @classmethod

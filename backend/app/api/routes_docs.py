@@ -8,16 +8,28 @@ from typing import Dict, List
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from app.documents.extractor import extract_rule_proposals
-from app.documents.store import DocumentStore
-from app.intelligence.mapper import map_components_to_documents
-from app.models.upem import EngineeringDocumentRef, UnifiedPCBModel
-from app.pcb.parser import PCBParser
-from app.profiles.automotive.aurix_tc375 import AurixTC375Profile
-from app.profiles.automotive.stm32_generic import STM32GenericProfile
-from app.profiles.registry import DeviceProfileRegistry
-from app.rules.manager import EngineeringRule, RuleManager
-from app.services.storage import StorageService
+try:
+    from app.documents.extractor import extract_rule_proposals
+    from app.documents.store import DocumentStore
+    from app.intelligence.mapper import map_components_to_documents
+    from app.models.upem import EngineeringDocumentRef, UnifiedPCBModel
+    from app.pcb.parser import PCBParser
+    from app.profiles.automotive.aurix_tc375 import AurixTC375Profile
+    from app.profiles.automotive.stm32_generic import STM32GenericProfile
+    from app.profiles.registry import DeviceProfileRegistry
+    from app.rules.manager import EngineeringRule, RuleManager
+    from app.services.storage import StorageService
+except ImportError:
+    from backend.app.documents.extractor import extract_rule_proposals
+    from backend.app.documents.store import DocumentStore
+    from backend.app.intelligence.mapper import map_components_to_documents
+    from backend.app.models.upem import EngineeringDocumentRef, UnifiedPCBModel
+    from backend.app.pcb.parser import PCBParser
+    from backend.app.profiles.automotive.aurix_tc375 import AurixTC375Profile
+    from backend.app.profiles.automotive.stm32_generic import STM32GenericProfile
+    from backend.app.profiles.registry import DeviceProfileRegistry
+    from backend.app.rules.manager import EngineeringRule, RuleManager
+    from backend.app.services.storage import StorageService
 
 router = APIRouter(prefix="/api/pcb", tags=["Documents & Rules"])
 

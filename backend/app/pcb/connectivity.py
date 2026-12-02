@@ -44,10 +44,11 @@ def _candidate_sort_key(candidate: Dict[str, Any]) -> Tuple[Any, ...]:
 def _expand_layers(layers: List[str], board_copper_layers: List[str]) -> Set[str]:
     """Expand wildcard copper layers (e.g. '*.Cu') into concrete board copper layers."""
     expanded: Set[str] = set()
+    board_set = set(board_copper_layers)
     for lyr in layers:
         if lyr == "*.Cu":
             expanded.update(board_copper_layers)
-        elif lyr.endswith(".Cu"):
+        elif lyr in board_set or lyr.endswith(".Cu"):
             expanded.add(lyr)
     return expanded
 

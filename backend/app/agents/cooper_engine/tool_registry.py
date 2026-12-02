@@ -104,4 +104,14 @@ COOPER_TOOLS: List[AITool] = [
         description="Inspect companion .kicad_sch schematic and correlate symbols and nets to the PCB.",
         parameters={"type": "object", "properties": {}, "required": []},
     ),
+    AITool(
+        name="preview_autofix",
+        description="Preview deterministic auto-fix proposals (airwires, under-width tracks, redundant vias) without modifying files.",
+        parameters={"type": "object", "properties": {}, "required": []},
+    ),
+    AITool(
+        name="autofix_pcb",
+        description="Apply approved deterministic auto-fixes (route missing nets, widen tracks, prune redundant vias) and verify DRC. Write action requiring user approval.",
+        parameters={"type": "object", "properties": {}, "required": []},
+    ),
 ]

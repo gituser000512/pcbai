@@ -233,19 +233,28 @@ def generate_deterministic_reply(
 
             # DRC / Connectivity / Airwires
             if any(w in msg_lower for w in ["drc", "connectivity", "airwire", "unconnected", "violation", "short", "check"]):
-                execution_steps.append("Executed analyze_connectivity")
-                conn = execute_tool("analyze_connectivity", {}, board_id, solution_id)
-                executed_tools.append({"tool": "analyze_connectivity", "result": conn})
-                incomp_names = conn.get("incomplete_net_names", [])
-                incomp_str = ", ".join(f"`{n}`" for n in incomp_names[:8]) if incomp_names else "None"
+                execution_steps.append("Executed validate_pcb (unified geometric DRC + kicad-cli check)")
+                val = execute_tool("validate_pcb", {}, board_id, solution_id)
+                executed_tools.append({"tool": "validate_pcb", "result": val})
+                conn_v = val.get("connectivity_validation", {})
+                geom_v = val.get("geometric_drc", {})
+                cli_v = val.get("kicad_drc_validation", {})
+                cli_status = (
+                    f"KiCad CLI ({cli_v.get('kicad_version')}): {cli_v.get('violation_count', 0)} violation(s)"
+                    if isinstance(cli_v, dict) and cli_v.get("available")
+                    else str(cli_v)
+                )
                 reply = (
-                    f"### ⚡ Connectivity & DRC Analysis\n\n"
-                    f"- **Total Nets**: {conn.get('total_nets', 0)}\n"
-                    f"- **Fully Connected**: {conn.get('fully_connected_nets', 0)} nets\n"
-                    f"- **Incomplete Nets**: {conn.get('incomplete_nets', 0)} unrouted nets\n"
-                    f"- **Unconnected Nets**: {incomp_str}\n"
-                    f"- **Pads Connected via Zones**: {conn.get('pads_connected_through_zones', 0)}\n\n"
-                    f"To route remaining unconnected airwires, use **Start Routing** or select an unrouted net to inspect its flight lines."
+                    f"### ⚡ Connectivity & DRC Validation Report\n\n"
+                    f"- **Net Completion**: {geom_v.get('completion_percentage', 0.0)}% "
+                    f"({conn_v.get('fully_connected_nets', 0)}/{conn_v.get('total_nets', 0)} nets complete, "
+                    f"{geom_v.get('unconnected_count', 0)} airwires)\n"
+                    f"- **Geometric DRC Violations**: {geom_v.get('total_violations', 0)} "
+                    f"(Shorts: {geom_v.get('short_circuit_count', 0)}, "
+                    f"Clearance: {geom_v.get('clearance_violation_count', 0)}, "
+                    f"Rules: {geom_v.get('rule_violation_count', 0)})\n"
+                    f"- **KiCad CLI DRC**: {cli_status}\n\n"
+                    f"Fix Status: **Suggested** — review proposed Auto-Fix changes or click **Start Routing**."
                 )
                 return reply, executed_tools, execution_steps
 

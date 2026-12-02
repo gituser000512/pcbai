@@ -180,11 +180,17 @@ class BoardSetupConfig(BaseModel):
 
         default_nc = net_classes.get("Default") or (next(iter(net_classes.values())) if net_classes else {})
 
-        copper_layers = [
-            l.name for l in getattr(board, "layers", [])
-            if getattr(l, "layer_type", "") in ("signal", "power", "mixed", "copper")
-            or getattr(l, "name", "").endswith(".Cu")
-        ]
+        copper_layers = list(getattr(board, "copper_layers", []) or [])
+        if not copper_layers:
+            copper_layers = [
+                (l.get("name", "") if isinstance(l, dict) else getattr(l, "name", ""))
+                for l in getattr(board, "layers", [])
+                if (
+                    (l.get("type", "") if isinstance(l, dict) else getattr(l, "layer_type", ""))
+                    in ("signal", "power", "mixed", "copper")
+                )
+                or (l.get("name", "") if isinstance(l, dict) else getattr(l, "name", "")).endswith(".Cu")
+            ]
         if not copper_layers:
             copper_layers = list(APP_DEFAULTS["allowed_layers"])
 
