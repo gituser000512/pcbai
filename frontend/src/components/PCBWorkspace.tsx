@@ -670,7 +670,7 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
                   <div className="flex items-center justify-between">
                     <span className="text-[var(--text-secondary)]">Board Dimensions</span>
                     <span className="font-medium text-[var(--text-primary)]">
-                      {activeBoard.dimensions.width_mm.toFixed(1)} × {activeBoard.dimensions.height_mm.toFixed(1)} mm
+                      {((analysis as any)?.dimensions?.width_mm || activeBoard.dimensions.width_mm || 0).toFixed(1)} × {((analysis as any)?.dimensions?.height_mm || activeBoard.dimensions.height_mm || 0).toFixed(1)} mm
                     </span>
                   </div>
                 </div>

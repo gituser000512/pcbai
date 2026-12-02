@@ -522,7 +522,9 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   };
 
   const totalNetsCount = analysis?.analysis?.nets?.total_count ?? activeBoard.net_count ?? allNetsList.length;
-  const boardDimStr = `${activeBoard.dimensions.width_mm.toFixed(1)} x ${activeBoard.dimensions.height_mm.toFixed(1)} mm`;
+  const dimW = (analysis as any)?.dimensions?.width_mm || activeBoard.dimensions.width_mm || 0;
+  const dimH = (analysis as any)?.dimensions?.height_mm || activeBoard.dimensions.height_mm || 0;
+  const boardDimStr = `${dimW.toFixed(1)} x ${dimH.toFixed(1)} mm`;
   const copperLayersStr = geometry.layers.join(", ");
 
   return (

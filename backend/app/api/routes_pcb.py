@@ -99,6 +99,13 @@ async def upload_pcb(file: UploadFile = File(...)):
         "size_bytes": len(content),
         "status": "UPLOADED",
         "message": "KiCad PCB uploaded and validated successfully.",
+        "dimensions": {
+            "width_mm": round(b.boundary.width_mm, 2),
+            "height_mm": round(b.boundary.height_mm, 2),
+        },
+        "layer_count": len(b.layers),
+        "component_count": len(b.footprints),
+        "net_count": len(b.nets),
     }
 
 
