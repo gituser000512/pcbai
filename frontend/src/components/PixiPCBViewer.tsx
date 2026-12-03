@@ -343,7 +343,7 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
       }
     }
     const isDecouplingFocus = Boolean(decouplingVisible && focusDecouplingPadKeys.size > 0);
-    const isFocusMode = isDiffFocus || isDecouplingFocus;
+    const isFocusMode = isDiffFocus || isDecouplingFocus || clearanceVisible;
 
     // 0. Background Millimeter Grid
     if (gridVisible && b && b.width > 0 && b.height > 0) {
@@ -601,8 +601,8 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
         const netName = t.net_name || (t.net_id > 0 ? netIdToName.get(t.net_id) : undefined);
         const isMatch = Boolean(activeHighlightNet && netName === activeHighlightNet);
         const isNetMatch = isMatch || (isDiffFocus && Boolean(netName && focusDiffNets.has(netName)));
-        const alpha = isFocusMode ? (isNetMatch ? 1.0 : 0.25) : activeHighlightNet ? (isMatch ? 1.0 : 0.18) : 0.92;
-        const col = isFocusMode ? (isNetMatch ? 0xef4444 : 0x64748b) : isMatch ? 0xfacc15 : getLayerColorNum(t.layer, isLight);
+        const alpha = isFocusMode ? (isNetMatch ? 1.0 : clearanceVisible ? 0.95 : 0.25) : activeHighlightNet ? (isMatch ? 1.0 : 0.18) : 0.92;
+        const col = isFocusMode ? (isNetMatch ? 0xef4444 : clearanceVisible ? 0x52525b : 0x64748b) : isMatch ? 0xfacc15 : getLayerColorNum(t.layer, isLight);
         const w = Math.max(0.08, t.width || 0.2);
 
         tracksGfx.moveTo(t.x1, t.y1);
