@@ -51,18 +51,39 @@ def _load_rule_manager(board_id: str) -> RuleManager:
     state_file = _rules_state_path(board_id)
     if state_file.is_file():
         saved: Dict[str, Dict] = json.loads(state_file.read_text(encoding="utf-8"))
+        existing_ids = {r.rule_id for r in mgr.list_rules()}
         for rule in mgr.list_rules():
             if rule.rule_id in saved:
                 st = saved[rule.rule_id]
                 rule.approval_status = st.get("approval_status", rule.approval_status)
                 rule.enforcement_status = st.get("enforcement_status", rule.enforcement_status)
                 rule.version = st.get("version", rule.version)
+        for rid, st in saved.items():
+            if rid not in existing_ids and "category" in st:
+                mgr.add_rule(EngineeringRule(
+                    rule_id=rid,
+                    category=st["category"],
+                    description=st.get("description", ""),
+                    source_type=st.get("source_type", "inferred"),
+                    target_nets=st.get("target_nets", []),
+                    threshold=st.get("threshold"),
+                    unit=st.get("unit", "mm"),
+                    approval_status=st.get("approval_status", "PROPOSED"),
+                    enforcement_status=st.get("enforcement_status", "ADVISORY"),
+                    version=st.get("version", 1),
+                ))
     return mgr
 
 
 def _save_rule_state(board_id: str, mgr: RuleManager) -> None:
     state = {
         r.rule_id: {
+            "category": r.category,
+            "description": r.description,
+            "source_type": r.source_type,
+            "target_nets": r.target_nets,
+            "threshold": r.threshold,
+            "unit": r.unit,
             "approval_status": r.approval_status,
             "enforcement_status": r.enforcement_status,
             "version": r.version,
