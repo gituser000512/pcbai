@@ -131,7 +131,7 @@ def _pad_end_escape_candidates(
                     )
                     via = Via(
                         x_mm=vx, y_mm=vy, size_mm=via_dia_mm, drill_mm=via_drill_mm,
-                        layers=[copper_layers[0], copper_layers[-1]], net_code=net_code, uuid=str(uuid.uuid4()),
+                        layers=list(grid.layers), net_code=net_code, uuid=str(uuid.uuid4()),
                     )
                     for alt_lyr in grid.layers:
                         if alt_lyr == lyr:

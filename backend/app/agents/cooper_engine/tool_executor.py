@@ -133,15 +133,42 @@ def execute_tool(
         }
 
     if tool_name == "validate_pcb":
-        board, _, _ = _load_board(board_id, solution_id)
+        try:
+            from app.pcb.drc import run_unified_drc
+        except ImportError:
+            from backend.app.pcb.drc import run_unified_drc
+
+        board, board_path, _ = _load_board(board_id, solution_id)
+        target_file = board_path
+        if solution_id:
+            sol_cand = board_path.parent / "solutions" / f"{solution_id}.kicad_pcb"
+            if sol_cand.is_file():
+                target_file = sol_cand
         conn = analyze_board_connectivity(board)
+        unified = run_unified_drc(board, kicad_pcb_path=str(target_file))
+        geom = unified["geometric_drc"]
+        cli = unified["kicad_cli"]
         return {
             "connectivity_validation": {
+                "total_nets": conn["total_nets"],
                 "fully_connected_nets": conn["fully_connected_nets"],
                 "incomplete_nets": conn["incomplete_nets"],
                 "unsupported_geometry": conn["unsupported_geometry"],
             },
-            "kicad_drc_validation": "Not run (kicad-cli not installed).",
+            "geometric_drc": {
+                "total_violations": geom["total_violations"],
+                "clearance_violation_count": geom["clearance_violation_count"],
+                "short_circuit_count": geom["short_circuit_count"],
+                "rule_violation_count": geom["rule_violation_count"],
+                "unconnected_count": geom["unconnected_count"],
+                "completion_percentage": geom["completion_percentage"],
+                "violations": geom["violations"][:20],
+            },
+            "kicad_drc_validation": (
+                cli
+                if cli.get("available")
+                else cli.get("error", "Not run (kicad-cli not installed).")
+            ),
         }
 
     if tool_name == "compare_revisions":
@@ -269,6 +296,37 @@ def execute_tool(
             "board_id": board_id,
             "schematic": sch_data,
             "correlation": correlation,
+        }
+
+    if tool_name == "preview_autofix":
+        try:
+            from app.pcb.autofix import AutoFixEngine
+        except ImportError:
+            from backend.app.pcb.autofix import AutoFixEngine
+        board, _, text = _load_board(board_id, solution_id)
+        return AutoFixEngine.apply_auto_fixes(board, text, preview=True)
+
+    if tool_name == "autofix_pcb":
+        try:
+            from app.pcb.autofix import AutoFixEngine
+        except ImportError:
+            from backend.app.pcb.autofix import AutoFixEngine
+        board, board_path, text = _load_board(board_id, solution_id)
+        fix_res = AutoFixEngine.apply_auto_fixes(board, text, preview=False, approved=True)
+        new_sol_id = None
+        if fix_res.get("fixed") and fix_res.get("updated_kicad_pcb"):
+            new_sol_id = f"sol_{uuid.uuid4().hex[:8]}"
+            sol_dir = board_path.parent / "solutions"
+            sol_dir.mkdir(parents=True, exist_ok=True)
+            (sol_dir / f"{new_sol_id}.kicad_pcb").write_text(fix_res["updated_kicad_pcb"], encoding="utf-8")
+        return {
+            "solution_id": new_sol_id,
+            "fixed": fix_res.get("fixed", False),
+            "actions_taken": fix_res.get("actions_taken", []),
+            "rolled_back_actions": fix_res.get("rolled_back_actions", []),
+            "before_metrics": fix_res.get("before_metrics", {}),
+            "after_metrics": fix_res.get("after_metrics", {}),
+            "fix_lifecycle_status": "Validated" if fix_res.get("fixed") else "No changes applied",
         }
 
     raise ValueError(f"Unknown tool '{tool_name}'.")

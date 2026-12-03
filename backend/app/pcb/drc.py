@@ -427,7 +427,7 @@ def parse_kicad_cli_drc_json(data: Dict[str, Any]) -> Dict[str, Any]:
         net_names: List[str] = []
         layer = None
         if items:
-            first_pos = items[0].get("pos") or {}
+            first_pos = items[0].get("pos") or items[0].get("coordinate") or {}
             x_mm = float(first_pos.get("x", 0.0) or 0.0)
             y_mm = float(first_pos.get("y", 0.0) or 0.0)
             for it in items:
@@ -451,6 +451,7 @@ def parse_kicad_cli_drc_json(data: Dict[str, Any]) -> Dict[str, Any]:
 
         normalized_violations.append({
             "rule_type": rule_type,
+            "kicad_code": v_type,
             "severity": "warning" if sev == "warning" else "error",
             "description": desc,
             "net_a": net_names[0] if len(net_names) >= 1 else None,
@@ -462,10 +463,10 @@ def parse_kicad_cli_drc_json(data: Dict[str, Any]) -> Dict[str, Any]:
         })
 
     normalized_unconnected: List[Dict[str, Any]] = []
-    for raw_u in data.get("unconnected_items", []) or []:
+    for raw_u in (data.get("unconnected_items") or data.get("unconnected") or []):
         items = raw_u.get("items", []) or []
-        p_from = items[0].get("pos", {}) if len(items) >= 1 else {}
-        p_to = items[1].get("pos", {}) if len(items) >= 2 else {}
+        p_from = (items[0].get("pos") or items[0].get("coordinate") or {}) if len(items) >= 1 else {}
+        p_to = (items[1].get("pos") or items[1].get("coordinate") or {}) if len(items) >= 2 else {}
         desc_a = str(items[0].get("description", "")) if len(items) >= 1 else ""
         desc_b = str(items[1].get("description", "")) if len(items) >= 2 else ""
         net_name = str((items[0].get("net") if items else "") or raw_u.get("net", ""))
@@ -494,6 +495,13 @@ def parse_kicad_cli_drc_json(data: Dict[str, Any]) -> Dict[str, Any]:
 
 def run_kicad_cli_drc(kicad_pcb_path: str, timeout_seconds: int = 300) -> Dict[str, Any]:
     """Run official KiCad CLI DRC on a .kicad_pcb file using detected kicad-cli."""
+    pcb_file = Path(kicad_pcb_path)
+    if not pcb_file.is_file():
+        return {
+            "available": False,
+            "error": f"PCB file not found for KiCad DRC: {kicad_pcb_path}",
+        }
+
     exe, version = detect_kicad_cli()
     if not exe:
         return {
@@ -502,16 +510,23 @@ def run_kicad_cli_drc(kicad_pcb_path: str, timeout_seconds: int = 300) -> Dict[s
                 "KiCad CLI (kicad-cli) was not found. Install KiCad 8+, add it to PATH, "
                 "or set KICAD_CLI_PATH."
             ),
+            "blocker": "kicad-cli binary missing on host/container.",
         }
 
     with tempfile.TemporaryDirectory() as tmpdir:
         out_json = Path(tmpdir) / "drc.json"
+        cmd = [exe, "pcb", "drc", "--format", "json", "--output", str(out_json)]
+        has_sch = pcb_file.with_suffix(".kicad_sch").is_file()
+        if has_sch:
+            cmd.append("--schematic-parity")
+        cmd.append(str(pcb_file))
+
         try:
             proc = subprocess.run(
-                [exe, "pcb", "drc", "--format", "json", "--output", str(out_json), kicad_pcb_path],
+                cmd,
                 capture_output=True,
                 text=True,
-                timeout=timeout_seconds,
+                timeout=max(5, int(timeout_seconds)),
                 check=False,
             )
         except subprocess.TimeoutExpired:
@@ -521,26 +536,49 @@ def run_kicad_cli_drc(kicad_pcb_path: str, timeout_seconds: int = 300) -> Dict[s
                 "kicad_version": version,
                 "timed_out": True,
                 "timeout_seconds": timeout_seconds,
-                "error": f"KiCad DRC exceeded timeout ({timeout_seconds}s)",
+                "error": f"KiCad DRC timed out after {timeout_seconds}s.",
+            }
+        except OSError as exc:
+            return {
+                "available": True,
+                "kicad_cli_path": exe,
+                "kicad_version": version,
+                "error": f"Failed to execute kicad-cli: {exc}",
             }
         if not out_json.is_file():
             return {
                 "available": True,
                 "kicad_cli_path": exe,
                 "kicad_version": version,
+                "exit_code": proc.returncode,
+                "stderr": proc.stderr.strip(),
                 "error": f"KiCad DRC failed (exit {proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}",
             }
-        data = json.loads(out_json.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(out_json.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            return {
+                "available": True,
+                "kicad_cli_path": exe,
+                "kicad_version": version,
+                "exit_code": proc.returncode,
+                "stderr": proc.stderr.strip(),
+                "error": f"Malformed KiCad DRC JSON output: {exc}",
+            }
         parsed = parse_kicad_cli_drc_json(data)
         return {
             "available": True,
             "kicad_cli_path": exe,
             "kicad_version": version,
+            "exit_code": proc.returncode,
+            "stderr": proc.stderr.strip(),
+            "schematic_parity_checked": has_sch,
             "unconnected_count": parsed["unconnected_count"],
             "violation_count": parsed["violation_count"],
             "violations": parsed["violations"],
             "unconnected_items": parsed["unconnected_items"],
             "schematic_parity_count": parsed["schematic_parity_count"],
+            "raw_report": data,
         }
 
 

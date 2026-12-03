@@ -19,9 +19,10 @@ READ_ONLY_TOOLS = {
     "list_engineering_rules",
     "identify_devices_and_validate",
     "inspect_schematic",
+    "preview_autofix",
 }
 
-WRITE_TOOLS = {"route_pcb"}
+WRITE_TOOLS = {"route_pcb", "autofix_pcb"}
 
 
 @dataclass

@@ -38,8 +38,10 @@ class JobRecord:
     parameters: Dict[str, Any]
     error_message: Optional[str] = None
     solution_id: Optional[str] = None
+    phase_message: str = ""
     metrics: Dict[str, Any] = field(default_factory=dict)
     logs: List[str] = field(default_factory=list)
+    result: Optional[Dict[str, Any]] = None
 
 
 class JobManager:
@@ -47,6 +49,41 @@ class JobManager:
 
     _jobs: Dict[str, JobRecord] = {}
     _lock = threading.Lock()
+    _last_disk_save: Dict[str, float] = {}
+
+    @classmethod
+    def update_progress(
+        cls,
+        job_id: str,
+        progress: int,
+        status: Optional[str] = None,
+        phase_message: Optional[str] = None,
+        log_msg: Optional[str] = None,
+        persist: bool = False,
+    ) -> None:
+        with cls._lock:
+            job = cls._jobs.get(job_id)
+            if not job or job.status in ("COMPLETED", "FAILED", "CANCELLED"):
+                return
+            if status is not None:
+                job.status = status
+            job.progress = max(job.progress, min(100, int(progress)))
+            if phase_message is not None:
+                job.phase_message = phase_message
+            if log_msg:
+                ts_line = f"[{time.strftime('%H:%M:%S')}] {log_msg}"
+                if not job.logs or job.logs[-1] != ts_line:
+                    job.logs.append(ts_line)
+                    if len(job.logs) > 250:
+                        job.logs = job.logs[-250:]
+            now = time.time()
+            job.updated_at = now
+            last_save = cls._last_disk_save.get(job_id, 0.0)
+            if persist or (now - last_save) >= 0.6:
+                j_dir = StorageService.get_job_dir(job_id)
+                if j_dir:
+                    cls._save_meta(job, j_dir)
+                    cls._last_disk_save[job_id] = now
 
     @classmethod
     def create_job(cls, board_id: str, parameters: Optional[Dict[str, Any]] = None) -> JobRecord:
@@ -164,24 +201,52 @@ class JobManager:
                 )
 
             status_cb("ROUTING", 30)
-            max_passes = job.parameters.get("max_passes", 10)
-            threads = job.parameters.get("threads", 4)
-            strategy = job.parameters.get("strategy", "Greedy")
+            max_passes = int(job.parameters.get("max_passes", 10))
+            threads = int(job.parameters.get("threads", 4))
+            strategy = str(job.parameters.get("strategy", "balanced")).lower()
 
-            res = RoutingEngine.run_routing(
-                board=orig_board,
-                board_file_path=board_path,
-                job_dir=j_dir,
-                max_passes=max_passes,
-                threads=threads,
-                strategy=strategy,
-                log_callback=log_cb,
-                job_status_callback=status_cb,
+            try:
+                from app.pcb.routing.models import RouteConfig
+                from app.pcb.routing.multi_seed import run_multi_seed_optimization
+                from app.pcb.routing.router import route_board
+            except ImportError:
+                from backend.app.pcb.routing.models import RouteConfig
+                from backend.app.pcb.routing.multi_seed import run_multi_seed_optimization
+                from backend.app.pcb.routing.router import route_board
+
+            original_text = board_path.read_text(encoding="utf-8", errors="replace")
+            prof = "quality" if strategy in ("quality", "deep", "optimal", "hybrid", "global") else (
+                "quick" if strategy in ("quick", "fast", "greedy") else "balanced"
             )
+            cfg = RouteConfig.from_profile(prof)
+            if effective_setup:
+                cfg.trace_width_mm = effective_setup.track_width_mm
+                cfg.clearance_mm = effective_setup.clearance_mm
+                cfg.via_size_mm = effective_setup.via_diameter_mm
+                cfg.via_drill_mm = effective_setup.via_drill_mm
+                cfg.edge_clearance_mm = effective_setup.edge_clearance_mm
+                cfg.allowed_layers = effective_setup.allowed_layers
+            cfg.pathfinder_max_passes = max(1, max_passes)
+
+            if strategy in ("multi_seed", "optimal", "deeppcb", "tournament"):
+                ms_res = run_multi_seed_optimization(
+                    orig_board,
+                    base_cfg=cfg,
+                    original_text=original_text,
+                    max_workers=max(1, min(8, threads)),
+                )
+                if ms_res.winner is None:
+                    cls._fail_job(job, f"NO_SAFE_REVISION_AVAILABLE: {ms_res.no_safe_revision_reason}")
+                    return
+                route_res = ms_res.winner.result
+            else:
+                route_res = route_board(orig_board, config=cfg, original_text=original_text)
 
             status_cb("VALIDATING", 80)
             log_cb("Validating generated PCB using DRC engine...")
-            routed_pcb_path = Path(res["output_pcb_path"])
+            routed_pcb_path = j_dir / f"routed_{board_path.name}"
+            out_text = route_res.output_kicad_pcb or original_text
+            routed_pcb_path.write_text(out_text, encoding="utf-8")
             routed_board = PCBParser.from_file(routed_pcb_path)
             if effective_setup:
                 effective_setup.apply_to_board(routed_board)
@@ -196,8 +261,8 @@ class JobManager:
                 "board_id": job.board_id,
                 "created_at": time.time(),
                 "routed_pcb_path": str(routed_pcb_path),
-                "ses_path": res["ses_path"],
-                "dsn_path": res["dsn_path"],
+                "ses_path": None,
+                "dsn_path": None,
                 "completion_percentage": drc_report.completion_percentage,
                 "total_track_length_mm": routed_board.total_track_length_mm,
                 "via_count": routed_board.total_via_count,
@@ -218,7 +283,7 @@ class JobManager:
                     "via_count": routed_board.total_via_count,
                     "drc_violations": drc_report.total_violations,
                     "unconnected_count": drc_report.unconnected_count,
-                    "elapsed_seconds": res["elapsed_seconds"],
+                    "elapsed_seconds": route_res.duration_seconds,
                 }
                 cls._save_meta(job, j_dir)
             log_cb("Job finished successfully. Solution ready.")

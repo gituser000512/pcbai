@@ -73,8 +73,12 @@ def test_multi_seed_optimization_on_stm32():
     board = PCBParser.from_string(text, filename=pcb_path.name)
 
     res = run_multi_seed_optimization(board, base_cfg=RouteConfig(), original_text=text, per_strategy_timeout_seconds=15.0)
-    assert res.strategies_run == 4
+    assert res.strategies_run == 5
+    assert res.status == "OK"
+    assert res.winner is not None
     assert res.winner.is_winner is True
+    assert res.winner.is_safe is True
+    assert res.winner.new_shorts_count == 0
     assert res.winner.completion_percentage == 100.0
     assert res.winner.unconnected_count == 0
     assert res.winner.drc_report.short_circuit_count == 0

@@ -33,6 +33,7 @@ function normJobStatus(raw: Record<string, any>): JobStatus {
     status: raw.status ?? "QUEUED",
     progress_percentage: raw.progress ?? raw.progress_percentage ?? 0,
     phase: raw.phase ?? raw.status ?? "QUEUED",
+    phase_message: raw.phase_message ?? "",
     created_at: raw.created_at ?? Date.now() / 1000,
     updated_at: raw.updated_at ?? Date.now() / 1000,
     logs: raw.logs ?? [],
@@ -48,6 +49,7 @@ function normJobStatus(raw: Record<string, any>): JobStatus {
     },
     solution_id: raw.solution_id ?? undefined,
     error_message: raw.error_message ?? undefined,
+    result: raw.result ?? undefined,
   };
 }
 
@@ -75,6 +77,12 @@ function normSolution(raw: Record<string, any>): Solution {
     filename: raw.filename ?? raw.routed_pcb_path?.split(/[/\\]/).pop() ?? "routed.kicad_pcb",
     strategy_name: raw.strategy_name ?? undefined,
     strategy_description: raw.strategy_description ?? undefined,
+    seed: raw.seed ?? undefined,
+    config_snapshot: raw.config_snapshot ?? undefined,
+    selection_reason: raw.selection_reason ?? undefined,
+    is_safe: raw.is_safe ?? true,
+    safety_reasons: raw.safety_reasons ?? [],
+    layer_transition_count: raw.layer_transition_count ?? 0,
     is_winner: raw.is_winner ?? false,
     recommendations: raw.recommendations ?? raw.comparison?.recommendations ?? [],
     failed_attempts: raw.failed_attempts ?? [],
@@ -281,20 +289,18 @@ export async function uploadBoard(file: File): Promise<{ status: string; board: 
   const data = await res.json();
   // Both old-style (board_id) and new-style (board.id) handled
   const boardRaw = data.board ?? data;
+  const dims = boardRaw.dimensions ?? data.dimensions ?? { width_mm: 0, height_mm: 0 };
   return {
     status: data.status ?? "success",
     board: {
       id: boardRaw.id ?? boardRaw.board_id ?? "",
       filename: boardRaw.filename ?? file.name,
-      size_bytes: boardRaw.size_bytes ?? 0,
-      uploaded_at: boardRaw.uploaded_at ?? Date.now() / 1000,
-      layers: boardRaw.layers ?? [],
-      dimensions: boardRaw.dimensions ?? {
-        width_mm: boardRaw.boundary?.width_mm ?? boardRaw.width_mm ?? 0,
-        height_mm: boardRaw.boundary?.height_mm ?? boardRaw.height_mm ?? 0,
-      },
-      component_count: boardRaw.component_count ?? 0,
-      net_count: boardRaw.net_count ?? 0,
+      size_bytes: boardRaw.size_bytes ?? file.size ?? 0,
+      uploaded_at: boardRaw.uploaded_at ?? boardRaw.created_at ?? Date.now() / 1000,
+      layers: boardRaw.layers ?? data.layers ?? [],
+      dimensions: dims,
+      component_count: boardRaw.component_count ?? data.component_count ?? 0,
+      net_count: boardRaw.net_count ?? data.net_count ?? 0,
     },
   };
 }
@@ -362,8 +368,16 @@ export async function uploadProject(params: {
 
 export async function routeBoard(
   boardId: string,
-  params?: { strategy?: string; max_passes?: number; threads?: number; multi_seed?: boolean }
-): Promise<{ status: string; job: JobStatus; message?: string; revisions?: any[]; winner_strategy?: string }> {
+  params?: { strategy?: string; max_passes?: number; threads?: number; multi_seed?: boolean; async_mode?: boolean }
+): Promise<{
+  status: string;
+  safety_status?: string;
+  no_safe_revision_reason?: string | null;
+  job: JobStatus;
+  message?: string;
+  revisions?: any[];
+  winner_strategy?: string;
+}> {
   const strategy = params?.strategy ?? "multi_seed";
   const isMultiSeed =
     params?.multi_seed ??
@@ -376,6 +390,7 @@ export async function routeBoard(
       multi_seed: isMultiSeed,
       max_passes: params?.max_passes ?? 20,
       threads: params?.threads ?? 1,
+      async_mode: params?.async_mode ?? false,
     }),
   });
   if (!res.ok) throw new Error("Failed to start routing");
@@ -384,11 +399,99 @@ export async function routeBoard(
   const jobRaw = data.job ?? data;
   return {
     status: data.status ?? "QUEUED",
+    safety_status: data.safety_status,
+    no_safe_revision_reason: data.no_safe_revision_reason,
     job: normJobStatus(jobRaw),
     message: data.message,
     revisions: data.revisions ?? [],
     winner_strategy: data.winner_strategy,
   };
+}
+
+export function subscribeJobProgress(
+  jobId: string,
+  handlers: {
+    onProgress: (job: JobStatus) => void;
+    onComplete: (job: JobStatus, result?: Record<string, any>) => void;
+    onError: (errMsg: string) => void;
+  }
+): () => void {
+  let closed = false;
+  let fallbackTimer: ReturnType<typeof setInterval> | null = null;
+  const es = new EventSource(`${API_BASE}/jobs/${encodeURIComponent(jobId)}/stream`);
+
+  const cleanup = () => {
+    closed = true;
+    es.close();
+    if (fallbackTimer) {
+      clearInterval(fallbackTimer);
+      fallbackTimer = null;
+    }
+  };
+
+  const handlePayload = (raw: Record<string, any>) => {
+    if (closed) return;
+    const job = normJobStatus(raw);
+    const terminal = job.status === "COMPLETED" || job.status === "FAILED" || job.status === "CANCELLED";
+    if (terminal) {
+      cleanup();
+      handlers.onComplete(job, raw.result);
+    } else {
+      handlers.onProgress(job);
+    }
+  };
+
+  es.onmessage = (evt) => {
+    try {
+      const parsed = JSON.parse(evt.data);
+      handlePayload(parsed);
+    } catch {
+      // Ignore malformed heartbeat frame
+    }
+  };
+
+  es.onerror = () => {
+    if (closed) return;
+    es.close();
+    // Fallback to fast polling if SSE connection drops transiently
+    if (!fallbackTimer) {
+      fallbackTimer = setInterval(async () => {
+        if (closed) return;
+        try {
+          const j = await fetchJob(jobId);
+          const terminal = j.status === "COMPLETED" || j.status === "FAILED" || j.status === "CANCELLED";
+          if (terminal) {
+            cleanup();
+            handlers.onComplete(j, j.result);
+          } else {
+            handlers.onProgress(j);
+          }
+        } catch (err: any) {
+          cleanup();
+          handlers.onError(err?.message || "Lost connection to routing job");
+        }
+      }, 300);
+    }
+  };
+
+  return cleanup;
+}
+
+export async function previewBoardAutoFix(
+  boardId: string,
+  solutionId?: string
+): Promise<{
+  status: string;
+  proposed_modifications: import("../types").AutoFixProposal[];
+  before_metrics: Record<string, any>;
+}> {
+  const res = await fetch(`${API_BASE}/pcb/${boardId}/autofix/preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ solution_id: solutionId || null, preview: true }),
+  });
+  if (!res.ok) throw new Error("Failed to preview auto-fix");
+  return res.json();
 }
 
 export async function fetchBoardIssues(
@@ -422,7 +525,7 @@ export async function applyBoardAutoFix(
   const res = await fetch(`${API_BASE}/pcb/${boardId}/autofix`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ solution_id: solutionId || null }),
+    body: JSON.stringify({ solution_id: solutionId || null, approved: true }),
   });
   if (!res.ok) throw new Error("Failed to apply auto-fix");
   return res.json();
@@ -488,7 +591,10 @@ export async function sendAgentMessage(
       ? [{ tool_name: data.tool_call.name, arguments: {}, result: data.tool_call.result }]
       : (data.tool_calls ?? data.tool_results ?? []),
     recommended_action: data.recommended_action,
-    engine_mode: data.actual_capability ? "deterministic" : "simulated",
+    engine_mode:
+      data.actual_capability || data.provider === "deterministic" || Boolean(data.provider)
+        ? "deterministic"
+        : "fallback",
     conversation_id: data.conversation_id,
     solution_id: data.solution_id,
     status: data.status,
@@ -498,6 +604,11 @@ export async function sendAgentMessage(
 
 export function getDownloadSolutionUrl(solutionId: string): string {
   return `${API_BASE}/solutions/${solutionId}/download`;
+}
+
+export function getDownloadProjectZipUrl(solutionId: string, boardId?: string): string {
+  const qs = boardId ? `?board_id=${encodeURIComponent(boardId)}` : "";
+  return `${API_BASE}/solutions/${solutionId}/download-project${qs}`;
 }
 
 export async function fetchBoardConnectivity(

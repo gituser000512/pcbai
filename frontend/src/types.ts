@@ -142,6 +142,7 @@ export interface JobStatus {
   status: "QUEUED" | "ANALYZING" | "ROUTING" | "VALIDATING" | "COMPLETED" | "FAILED" | "CANCELLED";
   progress_percentage: number;
   phase: string;
+  phase_message?: string;
   created_at: number;
   updated_at: number;
   logs: string[];
@@ -157,6 +158,7 @@ export interface JobStatus {
   };
   solution_id?: string;
   error_message?: string;
+  result?: Record<string, any>;
 }
 
 export interface Solution {
@@ -182,6 +184,12 @@ export interface Solution {
   filename: string;
   strategy_name?: string;
   strategy_description?: string;
+  seed?: number;
+  config_snapshot?: Record<string, any>;
+  selection_reason?: string;
+  is_safe?: boolean;
+  safety_reasons?: string[];
+  layer_transition_count?: number;
   is_winner?: boolean;
   recommendations?: string[];
   failed_attempts?: Array<{
@@ -194,6 +202,17 @@ export interface Solution {
     reason: string;
   }>;
   comparison?: any;
+}
+
+export interface AutoFixProposal {
+  action_type: string;
+  title: string;
+  affected_count: number;
+  measured_min_mm?: number;
+  required_min_mm?: number;
+  expected_effect: string;
+  validation: string;
+  locations?: Array<Record<string, any>>;
 }
 
 export interface PCBFixSuggestion {

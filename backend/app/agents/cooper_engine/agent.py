@@ -52,12 +52,19 @@ class CooperOrchestrator:
             result = execute_tool(act.tool_name, act.arguments, act.board_id, conv.solution_id)
             if result.get("solution_id"):
                 conv.solution_id = result["solution_id"]
-            reply = (
-                f"Approved and executed `{act.tool_name}`: "
-                f"routed {result.get('routes_succeeded', 0)}/{result.get('routes_attempted', 0)} connections, "
-                f"generated {result.get('tracks_generated', 0)} tracks and {result.get('vias_generated', 0)} vias "
-                f"(solution `{result.get('solution_id')}`)."
-            )
+            if act.tool_name == "autofix_pcb":
+                reply = (
+                    f"Approved and executed `{act.tool_name}` (status: **{result.get('fix_lifecycle_status', 'Validated')}**): "
+                    f"fixed={result.get('fixed', False)}, actions: {'; '.join(result.get('actions_taken', [])) or 'None'} "
+                    f"(solution `{result.get('solution_id')}`)."
+                )
+            else:
+                reply = (
+                    f"Approved and executed `{act.tool_name}`: "
+                    f"routed {result.get('routes_succeeded', 0)}/{result.get('routes_attempted', 0)} connections, "
+                    f"generated {result.get('tracks_generated', 0)} tracks and {result.get('vias_generated', 0)} vias "
+                    f"(solution `{result.get('solution_id')}`)."
+                )
             self.conversations.append_turn(
                 conv,
                 ConversationTurn(role="assistant", content=reply, tool_results=[{"tool": act.tool_name, "result": result}]),
@@ -104,7 +111,13 @@ class CooperOrchestrator:
 
         for _ in range(self.max_iterations):
             try:
-                resp = self.ai_service.generate(AIRequest(messages=messages, tools=[] if is_general_mode else COOPER_TOOLS))
+                resp = self.ai_service.generate(
+                    AIRequest(
+                        messages=messages,
+                        max_tokens=1500,
+                        tools=[] if is_general_mode else COOPER_TOOLS,
+                    )
+                )
             except ConfigurationError:
                 reply, fallback_tools, fallback_steps = generate_deterministic_reply(
                     board_id=board_id,
@@ -126,6 +139,7 @@ class CooperOrchestrator:
                     "pending_approval": None,
                     "provider": "deterministic",
                     "model": "nexus-eda-engine",
+                    "actual_capability": True,
                     "execution_steps": fallback_steps or ["Deterministic EDA Analysis"],
                 }
 
@@ -151,6 +165,7 @@ class CooperOrchestrator:
                     "pending_approval": None,
                     "provider": resp.provider,
                     "model": resp.model,
+                    "actual_capability": True,
                     "execution_steps": execution_steps or ["Answered directly"],
                 }
 

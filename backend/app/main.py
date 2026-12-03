@@ -9,6 +9,9 @@ import sys
 from pathlib import Path
 
 _REPO_ROOT = str(Path(__file__).resolve().parents[2])
+_BACKEND_ROOT = str(Path(__file__).resolve().parents[1])
+if _BACKEND_ROOT not in sys.path:
+    sys.path.insert(0, _BACKEND_ROOT)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 from fastapi import FastAPI, HTTPException
@@ -30,6 +33,11 @@ except ImportError:
     from backend.app.api.routes_pcb import router as pcb_router
     from backend.app.api.routes_agent import router as agent_router
     from backend.app.api.routes_docs import router as docs_router
+    _NATIVE_ENGINE_INFO = {
+        "name": "PCBai Native Deterministic Router",
+        "version": "2.4.0",
+        "mode": "native-deterministic",
+    }
     from backend.app.services.storage import StorageService
 
 app = FastAPI(

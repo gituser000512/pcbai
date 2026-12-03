@@ -106,9 +106,8 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
   const [dragStart, setDragStart] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [cursorMm, setCursorMm] = useState<{ x: number; y: number } | null>(null);
 
-  // Layer visibility toggles
-  const [showFCu, setShowFCu] = useState<boolean>(true);
-  const [showBCu, setShowBCu] = useState<boolean>(true);
+  // Layer visibility toggles (dynamic map for any copper layer + object toggles)
+  const [hiddenLayers, setHiddenLayers] = useState<Record<string, boolean>>({});
   const [showRatsnest, setShowRatsnest] = useState<boolean>(true);
   const [showPads, setShowPads] = useState<boolean>(true);
   const [showLabels, setShowLabels] = useState<boolean>(true);
@@ -266,11 +265,13 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
         (z.polygons ?? []).forEach((poly) => {
           const layerVisible = visibility
             ? visibility.layers[poly.layer] !== false
-            : true;
+            : !hiddenLayers[poly.layer];
           if (!layerVisible || poly.points.length < 3) return;
           ctx.save();
-          ctx.globalAlpha = (poly.layer === "F.Cu" ? 0.35 : 0.25) * planesOpacity;
-          ctx.fillStyle = poly.layer === "F.Cu" ? "#DC2626" : "#2563EB";
+          const zonePalette = ["#DC2626", "#2563EB", "#16A34A", "#F97316", "#A855F7", "#0EA5E9"];
+          const lyrIdx = (geometry.layers || []).indexOf(poly.layer);
+          ctx.globalAlpha = (poly.layer === (geometry.layers?.[0] || "F.Cu") ? 0.35 : 0.25) * planesOpacity;
+          ctx.fillStyle = LAYER_COLORS[poly.layer] || zonePalette[(lyrIdx >= 0 ? lyrIdx : 0) % zonePalette.length];
           ctx.beginPath();
           ctx.moveTo(toX(poly.points[0][0]), toY(poly.points[0][1]));
           for (let pi = 1; pi < poly.points.length; pi++) {
@@ -331,11 +332,7 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
       geometry.tracks.forEach((t, idx) => {
         const layerVisible = visibility
           ? visibility.layers[t.layer] !== false
-          : t.layer === "F.Cu"
-          ? showFCu
-          : t.layer === "B.Cu"
-          ? showBCu
-          : true;
+          : !hiddenLayers[t.layer];
         if (!layerVisible) return;
 
         const isSelected =
@@ -597,8 +594,7 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
     canvasSize,
     scale,
     offset,
-    showFCu,
-    showBCu,
+    hiddenLayers,
     showRatsnest,
     showPads,
     showLabels,
@@ -827,18 +823,24 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
         {/* Layer Toggles */}
         <div className="flex items-center gap-1 flex-wrap">
           {[
-            {
-              label: "F.Cu",
-              active: visibility ? (visibility.layers["F.Cu"] ?? true) : showFCu,
-              toggle: () => (visibility && onToggleLayer ? onToggleLayer("F.Cu") : setShowFCu(!showFCu)),
-              dot: "#D97742",
-            },
-            {
-              label: "B.Cu",
-              active: visibility ? (visibility.layers["B.Cu"] ?? true) : showBCu,
-              toggle: () => (visibility && onToggleLayer ? onToggleLayer("B.Cu") : setShowBCu(!showBCu)),
-              dot: "#4E8A7E",
-            },
+            ...(geometry.layers && geometry.layers.length > 0 ? geometry.layers : ["F.Cu", "B.Cu"]).map((lyr, idx) => {
+              const fallbackColors = ["#D97742", "#4E8A7E", "#16A34A", "#F97316", "#A855F7", "#0EA5E9"];
+              const dot = LAYER_COLORS[lyr] || fallbackColors[idx % fallbackColors.length];
+              return {
+                label: lyr,
+                active: visibility
+                  ? (visibility.layers[lyr] ?? true)
+                  : !hiddenLayers[lyr],
+                toggle: () => {
+                  if (visibility && onToggleLayer) {
+                    onToggleLayer(lyr);
+                  } else {
+                    setHiddenLayers((prev) => ({ ...prev, [lyr]: !prev[lyr] }));
+                  }
+                },
+                dot,
+              };
+            }),
             { label: "Pads", active: showPads, toggle: () => setShowPads(!showPads), dot: "#D4AF37" },
             { label: "Ratsnest", active: showRatsnest, toggle: () => setShowRatsnest(!showRatsnest), dot: "#C7E66B" },
             { label: "Labels", active: showLabels, toggle: () => setShowLabels(!showLabels), dot: "#F1EFE7" },
