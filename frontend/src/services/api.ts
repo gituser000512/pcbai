@@ -252,6 +252,8 @@ function normGeometry(raw: Record<string, any>): GeometryData {
     })),
     drc_violations: raw.drc_violations ?? [],
     keepouts: raw.keepouts ?? [],
+    decoupling_pairs: Array.isArray(raw.decoupling_pairs) ? raw.decoupling_pairs : [],
+    differential_pairs: Array.isArray(raw.differential_pairs) ? raw.differential_pairs : [],
   };
 }
 

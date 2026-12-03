@@ -336,7 +336,7 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
     },
     guides: {
       clearance: false,
-      decoupling: true,
+      decoupling: false,
       diff_pairs: false,
       ratlines: true,
       rulers: true,
@@ -415,7 +415,7 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
       },
       guides: {
         clearance: false,
-        decoupling: true,
+        decoupling: false,
         diff_pairs: false,
         ratlines: true,
         rulers: true,
@@ -1318,6 +1318,11 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
                               {guide.key === "diff_pairs" && (
                                 <span className="ml-auto text-[11px] font-mono text-[var(--text-secondary)]">
                                   {resolveDifferentialPairs(activeGeometry).length}
+                                </span>
+                              )}
+                              {guide.key === "decoupling" && (
+                                <span className="ml-auto text-[11px] font-mono text-[var(--text-secondary)]">
+                                  {activeGeometry?.decoupling_pairs?.length ?? 0}
                                 </span>
                               )}
                             </div>

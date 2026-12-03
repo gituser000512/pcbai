@@ -16,15 +16,17 @@ from pydantic import BaseModel, Field
 from app.documents.models import ExtractedRuleProposal
 
 
-RuleSource = Literal["user", "imported", "profile", "document"]
+RuleSource = Literal["user", "imported", "profile", "schematic", "document", "inferred"]
 ApprovalStatus = Literal["PROPOSED", "APPROVED", "REJECTED", "MODIFIED"]
 EnforcementStatus = Literal["MANDATORY", "ADVISORY"]
 
 _SOURCE_PRECEDENCE: Dict[RuleSource, int] = {
-    "user": 4,
-    "imported": 3,
-    "profile": 2,
+    "user": 5,
+    "imported": 4,
+    "profile": 3,
+    "schematic": 2,
     "document": 1,
+    "inferred": 0,
 }
 
 
@@ -45,6 +47,8 @@ class EngineeringRule(BaseModel):
     supporting_evidence: Optional[str] = None
     approval_status: ApprovalStatus = "PROPOSED"
     enforcement_status: EnforcementStatus = "ADVISORY"
+    scope: str = "global"
+    metadata: Dict[str, Any] = Field(default_factory=dict)
     version: int = 1
 
 
@@ -88,8 +92,8 @@ class RuleManager:
         self._rules: Dict[str, EngineeringRule] = {}
 
     def add_rule(self, rule: EngineeringRule) -> None:
-        # Guard: unapproved document-derived rules cannot be MANDATORY
-        if rule.source_type == "document" and rule.approval_status not in ("APPROVED", "MODIFIED"):
+        # Guard: unapproved document/schematic/inferred rules cannot be MANDATORY
+        if rule.source_type in ("document", "schematic", "inferred") and rule.approval_status not in ("APPROVED", "MODIFIED"):
             rule.enforcement_status = "ADVISORY"
         self._rules[rule.rule_id] = rule
 

@@ -30,7 +30,7 @@ export function resolveDifferentialPairs(geometry?: any): ResolvedDiffPair[] {
           name: dp.name || dp.pos_net,
           posNet: dp.pos_net,
           negNet: dp.neg_net,
-          pinCount: (netPins.get(dp.pos_net) || 0) + (netPins.get(dp.neg_net) || 0),
+          pinCount: dp.pin_count ?? (netPins.get(dp.pos_net) || 0) + (netPins.get(dp.neg_net) || 0),
         });
       }
     }

@@ -1420,6 +1420,119 @@ async def get_board_connectivity(board_id: str, solution_id: Optional[str] = Non
     }
 
 
+def _get_resolved_decoupling(board_id: str, b: Any, setup_cfg: Optional[BoardSetupConfig] = None) -> List[Dict[str, Any]]:
+    from app.pcb.rule_resolution import resolve_decoupling_pairs
+    from app.api.routes_docs import _load_rule_manager
+    mgr = _load_rule_manager(board_id)
+    return resolve_decoupling_pairs(b, setup_cfg, rule_manager=mgr)
+
+
+def _get_resolved_diff_pairs(b: Any, setup_cfg: Optional[BoardSetupConfig] = None) -> List[Dict[str, Any]]:
+    from app.pcb.rule_resolution import resolve_differential_pairs
+    return resolve_differential_pairs(b, setup_cfg)
+    if not net_name:
+        return False
+    upper = net_name.strip().upper()
+    return upper in {"GND", "AGND", "DGND", "PGND", "VSS", "AVSS", "DVSS", "GNDA", "GNDD"} or upper.startswith("GND")
+
+
+def _is_power_net(net_name: Optional[str], setup_cfg: Optional[BoardSetupConfig] = None) -> bool:
+    if not net_name or _is_ground_net(net_name):
+        return False
+    if setup_cfg and getattr(setup_cfg, "net_types", None):
+        nt = setup_cfg.net_types.get(net_name, "").lower()
+        if nt in {"power", "pwr", "supply"}:
+            return True
+    upper = net_name.strip().upper()
+    return (
+        upper.startswith("+")
+        or upper.startswith("VCC")
+        or upper.startswith("VDD")
+        or upper.startswith("VBUS")
+        or upper.startswith("AVDD")
+        or upper.startswith("DVDD")
+        or upper in {"3V3", "5V", "1V8", "2V5", "12V", "VIN", "VOUT"}
+    )
+
+
+def _resolve_decoupling_pairs(b, setup_cfg: Optional[BoardSetupConfig] = None, max_dist_mm: float = 15.0) -> List[Dict[str, Any]]:
+    """Resolve decoupling capacitor-to-IC power pin relationships from board connectivity."""
+    results: List[Dict[str, Any]] = []
+    footprints = getattr(b, "footprints", None) or []
+    if not footprints:
+        return results
+
+    # Identify candidate ICs (multi-pin components with >= 3 pads, excluding connectors/headers if possible)
+    def _fp_ref(fp_obj) -> str:
+        return (getattr(fp_obj, "reference", None) or getattr(fp_obj, "ref", "") or "").strip()
+
+    def _pad_xy(p_obj) -> Tuple[float, float]:
+        px = getattr(p_obj, "x_mm", None)
+        py = getattr(p_obj, "y_mm", None)
+        if px is None:
+            px = getattr(p_obj, "x", 0.0)
+        if py is None:
+            py = getattr(p_obj, "y", 0.0)
+        return float(px), float(py)
+
+    def _pad_id(p_obj) -> str:
+        return str(getattr(p_obj, "pad_id", None) or getattr(p_obj, "id", "") or "")
+
+    ics = [fp for fp in footprints if len(getattr(fp, "pads", None) or []) >= 3 and not _fp_ref(fp).upper().startswith("J")]
+    if not ics:
+        return results
+
+    for fp in footprints:
+        ref = _fp_ref(fp)
+        pads = getattr(fp, "pads", None) or []
+        if not ref.upper().startswith("C") or len(pads) != 2:
+            continue
+
+        gnd_pad = next((p for p in pads if _is_ground_net(getattr(p, "net_name", None))), None)
+        pwr_pad = next((p for p in pads if _is_power_net(getattr(p, "net_name", None), setup_cfg)), None)
+        if not gnd_pad or not pwr_pad:
+            continue
+
+        pwr_net = pwr_pad.net_name
+        pwr_x, pwr_y = _pad_xy(pwr_pad)
+        best_ic = None
+        best_ic_pad = None
+        best_ic_xy = (0.0, 0.0)
+        best_dist = float("inf")
+
+        for ic in ics:
+            for ic_pad in getattr(ic, "pads", None) or []:
+                if getattr(ic_pad, "net_name", None) != pwr_net:
+                    continue
+                ic_x, ic_y = _pad_xy(ic_pad)
+                dx = ic_x - pwr_x
+                dy = ic_y - pwr_y
+                dist = (dx * dx + dy * dy) ** 0.5
+                if dist <= max_dist_mm and dist < best_dist:
+                    best_dist = dist
+                    best_ic = ic
+                    best_ic_pad = ic_pad
+                    best_ic_xy = (ic_x, ic_y)
+
+        if best_ic is not None and best_ic_pad is not None:
+            results.append({
+                "cap_ref": ref,
+                "cap_pad_id": _pad_id(pwr_pad),
+                "cap_gnd_pad_id": _pad_id(gnd_pad),
+                "cap_pos": {"x": pwr_x, "y": pwr_y},
+                "ic_ref": _fp_ref(best_ic),
+                "ic_pad_id": _pad_id(best_ic_pad),
+                "ic_pos": {"x": best_ic_xy[0], "y": best_ic_xy[1]},
+                "power_net": pwr_net,
+                "gnd_net": gnd_pad.net_name,
+                "net_id": getattr(pwr_pad, "net_code", getattr(pwr_pad, "net_id", None)),
+                "distance_mm": round(best_dist, 3),
+                "source": "inferred",
+            })
+
+    return results
+
+
 @router.get("/pcb/{board_id}/geometry")
 async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(None)):
     """
@@ -1442,6 +1555,8 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
         raise HTTPException(status_code=404, detail="Board not found")
 
     b = PCBParser.from_file(board_path)
+    setup_cfg = _get_or_init_setup(board_id)
+    setup_cfg.apply_to_board(b)
     drc = DRCEngine.check_board(b)
 
     pads_data = [
@@ -1588,6 +1703,12 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
         "airwires": airwires_data,
         "keepouts": keepouts_data,
         "drc_violations": [asdict(v) for v in drc.violations],
+        "clearance_mm": setup_cfg.clearance_mm,
+        "edge_clearance_mm": setup_cfg.edge_clearance_mm,
+        "net_classes": setup_cfg.net_classes,
+        "net_assignments": setup_cfg.net_assignments,
+        "decoupling_pairs": _get_resolved_decoupling(board_id, b, setup_cfg),
+        "differential_pairs": _get_resolved_diff_pairs(b, setup_cfg),
     }
 
 

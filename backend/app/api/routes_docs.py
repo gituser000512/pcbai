@@ -148,12 +148,41 @@ async def list_rules(board_id: str):
     if not board_path or not board_path.is_file():
         raise HTTPException(status_code=404, detail="Board not found")
     mgr = _load_rule_manager(board_id)
+    sync_error: Optional[str] = None
+    try:
+        from app.pcb.parser import PCBParser
+        from app.api.routes_pcb import _get_or_init_setup
+        from app.pcb.rule_resolution import sync_unified_rules
+        b = PCBParser.from_file(board_path)
+        setup_cfg = _get_or_init_setup(board_id)
+        before_count = len(mgr.list_rules())
+        sync_unified_rules(b, setup_cfg, mgr)
+        if len(mgr.list_rules()) != before_count:
+            _save_rule_state(board_id, mgr)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).exception("Failed to sync unified rules for board %s", board_id)
+        sync_error = str(exc)
     return {
         "board_id": board_id,
         "rules": [r.model_dump() for r in mgr.list_rules()],
         "conflicts": [c.model_dump() for c in mgr.detect_conflicts()],
         "unsupported_mandatory": [r.model_dump() for r in mgr.get_unsupported_mandatory_rules()],
+        "sync_error": sync_error,
     }
+
+
+@router.post("/{board_id}/rules")
+async def create_user_rule(board_id: str, rule: EngineeringRule):
+    board_path = StorageService.get_board_path(board_id)
+    if not board_path or not board_path.is_file():
+        raise HTTPException(status_code=404, detail="Board not found")
+    mgr = _load_rule_manager(board_id)
+    rule.source_type = "user"
+    rule.approval_status = "APPROVED"
+    mgr.add_rule(rule)
+    _save_rule_state(board_id, mgr)
+    return {"rule": rule.model_dump(), "conflicts": [c.model_dump() for c in mgr.detect_conflicts()]}
 
 
 @router.post("/{board_id}/rules/{rule_id}/approve")

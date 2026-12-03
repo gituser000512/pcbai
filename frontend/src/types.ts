@@ -333,6 +333,29 @@ export interface GeometryData {
     outline: Array<[number, number]>;
     keepout_rules?: Record<string, any>;
   }>;
+  decoupling_pairs?: DecouplingPair[];
+  differential_pairs?: Array<{
+    name: string;
+    pos_net: string;
+    neg_net: string;
+    pin_count?: number;
+    source?: string;
+  }>;
+}
+
+export interface DecouplingPair {
+  cap_ref: string;
+  cap_pad_id: string;
+  cap_gnd_pad_id?: string;
+  cap_pos: Point;
+  ic_ref: string;
+  ic_pad_id: string;
+  ic_pos: Point;
+  power_net: string;
+  gnd_net?: string;
+  net_id?: number | null;
+  distance_mm?: number;
+  source: "configured" | "inferred";
 }
 
 export interface SampleBoard {
