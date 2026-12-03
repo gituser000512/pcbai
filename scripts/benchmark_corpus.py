@@ -78,16 +78,26 @@ def benchmark_board(
             board, base_cfg=cfg, original_text=text, per_strategy_timeout_seconds=timeout_s
         )
         winner = ms.winner
-        strategy_used = winner.strategy_name
-        drc_after = winner.drc_report
-        res = winner.result
-        revisions_count = len(ms.candidates)
+        if winner is None:
+            fallback = ms.candidates[0] if ms.candidates else None
+            strategy_used = "NO_SAFE_REVISION_AVAILABLE"
+            drc_after = drc_before
+            res = fallback.result if fallback else route_board(board, config=RouteConfig(max_routes=0), original_text=text)
+            revisions_count = len(ms.candidates)
+            safety_status = ms.status
+        else:
+            strategy_used = winner.strategy_name
+            drc_after = winner.drc_report
+            res = winner.result
+            revisions_count = len(ms.candidates)
+            safety_status = ms.status
     else:
         res = route_board(board, config=cfg, original_text=text)
         eval_b = PCBParser.from_string(res.output_kicad_pcb, filename="routed.kicad_pcb") if res.output_kicad_pcb else board
         drc_after = DRCEngine.check_board(eval_b)
         strategy_used = res.strategy_name
         revisions_count = 1
+        safety_status = "OK"
     elapsed = round(time.perf_counter() - t0, 3)
 
     orig_len = None
@@ -99,7 +109,7 @@ def benchmark_board(
 
     routed_len = round(
         PCBParser.from_string(res.output_kicad_pcb, filename="eval.kicad_pcb").total_track_length_mm
-        if res.output_kicad_pcb
+        if (res.output_kicad_pcb and strategy_used != "NO_SAFE_REVISION_AVAILABLE")
         else board.total_track_length_mm,
         2,
     )
@@ -107,6 +117,7 @@ def benchmark_board(
     return {
         "board": name,
         "strategy": strategy_used,
+        "safety_status": safety_status,
         "revisions_generated": revisions_count,
         "completion_before": drc_before.completion_percentage,
         "completion_after": drc_after.completion_percentage,

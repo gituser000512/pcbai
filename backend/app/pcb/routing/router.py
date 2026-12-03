@@ -4,15 +4,29 @@ from __future__ import annotations
 import copy
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from shapely.geometry import LineString, Point
 
 try:
-    from app.pcb.connectivity import ConnectionKey, PadKey, _expand_layers, _pad_key, analyze_board_connectivity, refresh_net_connectivity
+    from app.pcb.connectivity import (
+        ConnectionKey,
+        PadKey,
+        _expand_layers,
+        _pad_key,
+        analyze_board_connectivity,
+        refresh_net_connectivity,
+    )
     from app.pcb.parser import PCBBoard, Pad, TrackSegment, Via
 except ImportError:
-    from backend.app.pcb.connectivity import ConnectionKey, PadKey, _expand_layers, _pad_key, analyze_board_connectivity, refresh_net_connectivity
+    from backend.app.pcb.connectivity import (
+        ConnectionKey,
+        PadKey,
+        _expand_layers,
+        _pad_key,
+        analyze_board_connectivity,
+        refresh_net_connectivity,
+    )
     from backend.app.pcb.parser import PCBBoard, Pad, TrackSegment, Via
 
 from .geometry import path_to_tracks_and_vias
@@ -83,6 +97,7 @@ def route_board(
     board: PCBBoard,
     config: Optional[RouteConfig] = None,
     original_text: Optional[str] = None,
+    progress_callback: Optional[Callable[[int, str], None]] = None,
 ) -> RouteResult:
     """Route incomplete nets on a PCBBoard deterministically."""
     cfg = config or RouteConfig()
@@ -90,6 +105,17 @@ def route_board(
     deadline = t0 + cfg.max_time_seconds
     grid_rebuild_count = 0
     ripup_transaction_count = 0
+    last_prog_pct = -1
+
+    def _emit_progress(pct: int, msg: str) -> None:
+        nonlocal last_prog_pct
+        clamped = max(last_prog_pct, max(0, min(99, int(pct))))
+        if progress_callback is not None and (clamped != last_prog_pct or msg):
+            last_prog_pct = clamped
+            try:
+                progress_callback(clamped, msg)
+            except Exception:
+                pass
 
     work_board = copy.deepcopy(board)
     current_conn = analyze_board_connectivity(work_board, include_pad_keys=True)
@@ -194,6 +220,8 @@ def route_board(
         else None
     )
     priority_net_ids: set[int] = set()
+    ripped_or_failed_nets: set[int] = set()
+    rerouted_connections = 0
     pass_idx = 1
     attempt_map: Dict[ConnectionKey, RouteAttempt] = {}
     best_score = _solution_score(conn_before, 0)
@@ -201,6 +229,8 @@ def route_board(
     best_vias: List[Via] = list(work_board.vias)
     best_gen_tracks: List[TrackSegment] = []
     best_gen_vias: List[Via] = []
+    initial_pairs = max(1, len(conn_before.get("missing_connection_candidates", [])))
+    _emit_progress(1, f"Routing grid ready ({len(grid.layers)} copper layers, {initial_pairs} connections)")
 
     if cfg.rule_manager is not None:
         unsupported = cfg.rule_manager.get_unsupported_mandatory_rules()
@@ -304,6 +334,10 @@ def route_board(
             )
             if can_negotiate:
                 pass_idx += 1
+                _emit_progress(
+                    min(96, max(last_prog_pct, 85 + pass_idx)),
+                    f"PathFinder pass {pass_idx}: negotiating congestion & ripping up blocking nets...",
+                )
                 failed_net_ids = {fk[0] for fk in failed_pairs}
                 corridors = []
                 for fk in sorted(failed_pairs):
@@ -320,6 +354,8 @@ def route_board(
                         if ripups_used >= cfg.max_ripups:
                             break
                         ripups_used += 1
+                        ripup_transaction_count += 1
+                        ripped_or_failed_nets.add(v_net)
                         committed_nets.discard(v_net)
                         for tr in generated_tracks:
                             if tr.net_code == v_net and tr.layer in grid.layer_to_idx:
@@ -340,11 +376,13 @@ def route_board(
                         generated_tracks = [t for t in generated_tracks if id(t) not in v_tr_ids]
                         generated_vias = [v for v in generated_vias if id(v) not in v_via_ids]
 
+                    ripped_or_failed_nets |= failed_net_ids
                     priority_net_ids |= failed_net_ids
                     failed_pairs.clear()
                     recovery_pending.clear()
                     confirmed_blockers.clear()
                     grid = grid_without_removed_routes()
+                    grid_rebuild_count += 1
                     current_conn = analyze_board_connectivity(work_board, include_pad_keys=True)
                     continue
 
@@ -366,6 +404,12 @@ def route_board(
         routes_attempted += 1
         net_id = cand["net_id"]
         net_name = cand["net_name"]
+        _conn_frac = min(1.0, (routes_attempted - 0.5) / initial_pairs)
+        _start_pct = int(2 + 83 * _conn_frac) if pass_idx == 1 else min(96, 86 + int(10 * _conn_frac))
+        _emit_progress(
+            _start_pct,
+            f"Pass {pass_idx}: routing {net_name} ({cand['from_ref']}.{cand['from_pad']} -> {cand['to_ref']}.{cand['to_pad']})",
+        )
         source, target = cand["_from_pad_key"], cand["_to_pad_key"]
         p1 = pads_by_key.get(source)
         p2 = pads_by_key.get(target)
@@ -470,7 +514,8 @@ def route_board(
                     net_code=net_id, via_cost=cfg.via_cost, turn_cost=cfg.turn_cost,
                     max_expansions=min(80000, rem), stats=rip_stats, deadline=deadline,
                     history_cost=history_cost,
-                    via_size_mm=net_vs, via_drill_mm=net_vd,
+                    via_size_mm=net_vs,
+                    via_drill_mm=net_vd,
                     layer_dir_bias=layer_dir_bias,
                     non_preferred_dir_penalty=cfg.non_preferred_dir_penalty,
                 )
@@ -479,6 +524,7 @@ def route_board(
                     grid, work_board.tracks, work_board.vias, generated_tracks, generated_vias = snapshot
                 else:
                     ripup_rollback = snapshot
+                    grid_rebuild_count += 1
                     break
 
         escape_failure = ""
@@ -488,13 +534,14 @@ def route_board(
         ) -> Tuple[bool, List[TrackSegment], List[Via], Optional[List[Tuple[int, int, int]]]]:
             nonlocal escape_failure, work_used
             escape_failure = "No grid path between legal pad exits"
+            min_tw = max(0.125, round(tw * 0.8, 3)) if cfg.adaptive_width_fallback else None
             candidates_by_pad = []
             for pad in (p1, p2):
                 escape_stats: Dict[str, int] = {}
                 candidates = generate_escape_candidates(
                     work_board, grid, pad, net_id,
                     trace_width_mm=tw, clearance_mm=cl, edge_clearance_mm=cfg.edge_clearance_mm,
-                    max_candidates=6, via_dia_mm=vs, via_drill_mm=vd, deadline=deadline,
+                    max_candidates=6, min_track_width_mm=min_tw, via_dia_mm=vs, via_drill_mm=vd, deadline=deadline,
                     max_work=cfg.max_work_budget - work_used, stats=escape_stats,
                 )
                 work_used += escape_stats.get("expansions", 0)
@@ -519,7 +566,8 @@ def route_board(
                         net_code=net_id, via_cost=cfg.via_cost, turn_cost=cfg.turn_cost,
                         max_expansions=min(15000, rem_b), stats=esc_stats, deadline=deadline,
                         history_cost=history_cost,
-                        via_size_mm=vs, via_drill_mm=vd,
+                        via_size_mm=vs,
+                        via_drill_mm=vd,
                         layer_dir_bias=layer_dir_bias,
                         non_preferred_dir_penalty=cfg.non_preferred_dir_penalty,
                     )
@@ -531,7 +579,7 @@ def route_board(
                         net_code=net_id, trace_width_mm=tw, via_size_mm=vs, via_drill_mm=vd,
                     )
                     cand_tr = list(e1.tracks) + mid_tr + list(e2.tracks)
-                    cand_vias = list(e1.vias) + mid_via + list(e2.vias)
+                    cand_vias = list(getattr(e1, "vias", [])) + mid_via + list(getattr(e2, "vias", []))
                     ok_esc, escape_error = validate_route(
                         work_board, cand_tr, cand_vias, net_id,
                         clearance_mm=cl, edge_clearance_mm=cfg.edge_clearance_mm,
@@ -628,6 +676,8 @@ def route_board(
             current_conn = trial_connectivity
             if ripup_rollback is not None:
                 committed_nets.discard(best_rip_net)
+                ripped_or_failed_nets.add(best_rip_net)
+                rerouted_connections += 1
                 current_conn = refresh_net_connectivity(work_board, current_conn, best_rip_net, include_pad_keys=True)
                 recovery_pending.pop(best_rip_net, None)
             committed_nets.add(net_id)
@@ -657,6 +707,9 @@ def route_board(
             tracks_added=len(new_tracks),
             vias_added=len(new_vias),
         )
+        _done_frac = min(1.0, len(attempt_map) / initial_pairs)
+        _done_pct = int(2 + 83 * _done_frac) if pass_idx == 1 else min(96, 86 + int(10 * _done_frac))
+        _emit_progress(_done_pct, f"Routed {net_name} ({len(attempt_map)}/{initial_pairs})")
 
     final_attempts = list(attempt_map.values())
     routes_succeeded = sum(1 for a in final_attempts if a.success)
@@ -702,6 +755,7 @@ def route_board(
                 generated_vias = cleaned_vias
                 work_board = base_board
 
+    _emit_progress(99, "Finalizing copper geometry and post-route validation...")
     conn_after = analyze_board_connectivity(work_board)
     output_pcb: Optional[str] = None
     if original_text is not None and not cfg.dry_run and (generated_tracks or generated_vias):
@@ -739,4 +793,8 @@ def route_board(
         output_kicad_pcb=output_pcb,
         grid_rebuild_count=grid_rebuild_count,
         ripup_transaction_count=ripup_transaction_count,
+        passes_run=pass_idx,
+        ripped_up_nets=len(ripped_or_failed_nets),
+        rerouted_connections=rerouted_connections + sum(1 for a in final_attempts if a.success and a.net_id in ripped_or_failed_nets),
+        congestion_history_cells=len(history_cost),
     )

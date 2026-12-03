@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
@@ -16,7 +17,11 @@ try:
     from app.pcb.drc import DRCEngine, run_unified_drc
     from app.pcb.parser import PCBBoard, PCBParser, TrackSegment, Via
     from app.pcb.routing.cleanup import merge_collinear_tracks, remove_redundant_vias
-    from app.pcb.routing.kicad_writer import append_routes_to_kicad_pcb
+    from app.pcb.routing.kicad_writer import (
+        append_routes_to_kicad_pcb,
+        prune_vias_from_kicad_pcb,
+        widen_underwidth_segments,
+    )
     from app.pcb.routing.models import RouteConfig
     from app.pcb.routing.multi_seed import run_multi_seed_optimization
     from app.pcb.routing.validator import validate_route
@@ -24,7 +29,11 @@ except ImportError:
     from backend.app.pcb.drc import DRCEngine, run_unified_drc
     from backend.app.pcb.parser import PCBBoard, PCBParser, TrackSegment, Via
     from backend.app.pcb.routing.cleanup import merge_collinear_tracks, remove_redundant_vias
-    from backend.app.pcb.routing.kicad_writer import append_routes_to_kicad_pcb
+    from backend.app.pcb.routing.kicad_writer import (
+        append_routes_to_kicad_pcb,
+        prune_vias_from_kicad_pcb,
+        widen_underwidth_segments,
+    )
     from backend.app.pcb.routing.models import RouteConfig
     from backend.app.pcb.routing.multi_seed import run_multi_seed_optimization
     from backend.app.pcb.routing.validator import validate_route
@@ -180,11 +189,16 @@ class PCBIssueAnalyzer:
                 )
             )
 
-        # 4. Decoupling capacitor proximity check (> 4.5 mm from active IC power pad) -> Manual placement guidance
-        ic_fps = [fp for fp in board.footprints if fp.reference.startswith("U") and len(fp.pads) >= 8]
+        # 4. Decoupling capacitor proximity check (> 6.5 mm from active IC power pad) -> Manual placement guidance
+        _power_net_re = re.compile(r"(VCC|VDD|VBUS|VIN|VBAT|VSYS|AVDD|DVDD|IOVDD|PWR|\+?\d+V\d*)", re.IGNORECASE)
+        _gnd_net_re = re.compile(r"^(GND|VSS|0V|AGND|DGND|PGND)", re.IGNORECASE)
+        ic_fps = [fp for fp in board.footprints if fp.reference.startswith(("U", "IC")) and len(fp.pads) >= 6]
         cap_fps = [fp for fp in board.footprints if fp.reference.startswith("C") and len(fp.pads) <= 3]
         for cap in cap_fps:
-            cap_pwr_pads = [p for p in cap.pads if p.net_name and p.net_name.upper() not in ("GND", "VSS", "") and ("3V" in p.net_name.upper() or "5V" in p.net_name.upper() or "VCC" in p.net_name.upper() or "VDD" in p.net_name.upper())]
+            cap_pwr_pads = [
+                p for p in cap.pads
+                if p.net_name and not _gnd_net_re.match(p.net_name.strip()) and _power_net_re.search(p.net_name)
+            ]
             if not cap_pwr_pads:
                 continue
             cp = cap_pwr_pads[0]
@@ -257,13 +271,65 @@ class PCBIssueAnalyzer:
 
 
 class AutoFixEngine:
-    """Applies safe, deterministic automated repairs and outputs an updated .kicad_pcb."""
+    """Applies safe, deterministic automated repairs in isolated working copies with rollback."""
+
+    @staticmethod
+    def _build_preview_proposals(
+        board: PCBBoard,
+        before_report: Any,
+        cfg: RouteConfig,
+    ) -> List[Dict[str, Any]]:
+        proposals: List[Dict[str, Any]] = []
+        if before_report.unconnected_count > 0:
+            proposals.append({
+                "action_type": "route_unconnected_nets",
+                "title": f"Route {before_report.unconnected_count} Unconnected Airwire(s)",
+                "affected_count": before_report.unconnected_count,
+                "expected_effect": "Run parallel multi-seed PathFinder optimization and select safest DRC-compliant revision.",
+                "validation": "Verify unconnected_count decreases with 0 new shorts or DRC regressions.",
+            })
+        underwidth_tracks = [
+            t for t in board.tracks if t.width_mm < board.design_rules.trace_width_mm - 1e-4
+        ]
+        if underwidth_tracks:
+            min_actual = min(t.width_mm for t in underwidth_tracks)
+            proposals.append({
+                "action_type": "widen_underwidth_tracks",
+                "title": f"Widen {len(underwidth_tracks)} Under-Width Track Segment(s)",
+                "affected_count": len(underwidth_tracks),
+                "measured_min_mm": round(min_actual, 4),
+                "required_min_mm": round(board.design_rules.trace_width_mm, 4),
+                "locations": [
+                    {"layer": t.layer, "x1": t.x1_mm, "y1": t.y1_mm, "width_mm": t.width_mm}
+                    for t in underwidth_tracks[:10]
+                ],
+                "expected_effect": f"Update segment width to >= {board.design_rules.trace_width_mm:.3f} mm to clear MIN_WIDTH violations.",
+                "validation": "Re-run DRCEngine; rollback automatically if widening causes clearance or short violations.",
+            })
+        kept_vias = remove_redundant_vias(list(board.vias), list(board.tracks), board)
+        kept_ids = {id(v) for v in kept_vias}
+        redundant_vias = [v for v in board.vias if id(v) not in kept_ids]
+        if redundant_vias:
+            proposals.append({
+                "action_type": "prune_redundant_vias",
+                "title": f"Remove {len(redundant_vias)} Redundant Via(s)",
+                "affected_count": len(redundant_vias),
+                "locations": [
+                    {"x": v.x_mm, "y": v.y_mm, "net_code": v.net_code}
+                    for v in redundant_vias[:10]
+                ],
+                "expected_effect": "Remove vias not bridging distinct copper layers while preserving full connectivity.",
+                "validation": "Re-parse .kicad_pcb and verify zero connectivity or DRC regression; rollback on failure.",
+            })
+        return proposals
 
     @staticmethod
     def apply_auto_fixes(
         board: PCBBoard,
         original_text: str,
         base_cfg: Optional[RouteConfig] = None,
+        preview: bool = False,
+        approved: bool = True,
     ) -> Dict[str, Any]:
         cfg = base_cfg or RouteConfig(
             trace_width_mm=board.design_rules.trace_width_mm,
@@ -273,24 +339,112 @@ class AutoFixEngine:
         )
 
         before_report = DRCEngine.check_board(board)
+        proposals = AutoFixEngine._build_preview_proposals(board, before_report, cfg)
+        if preview or not approved:
+            pre_issues = PCBIssueAnalyzer.analyze(board)
+            return {
+                "status": "preview" if preview else "approval_required",
+                "fixed": False,
+                "updated_kicad_pcb": original_text,
+                "proposed_modifications": proposals,
+                "actions_taken": [],
+                "rolled_back_actions": [],
+                "before_metrics": {
+                    "completion_percentage": before_report.completion_percentage,
+                    "unconnected_count": before_report.unconnected_count,
+                    "drc_violation_count": before_report.total_violations,
+                    "via_count": len(board.vias),
+                },
+                "after_metrics": {
+                    "completion_percentage": before_report.completion_percentage,
+                    "unconnected_count": before_report.unconnected_count,
+                    "drc_violation_count": before_report.total_violations,
+                    "total_wire_length_mm": round(board.total_track_length_mm, 2),
+                    "via_count": len(board.vias),
+                },
+                "remaining_issues": pre_issues["issues"],
+                "winner_strategy": "preview",
+                "failed_attempts": [],
+            }
+
         work_board = copy.deepcopy(board)
         actions_taken: List[str] = []
+        rolled_back_actions: List[str] = []
         updated_text = original_text
 
         # Step 1: Resolve all unconnected airwires via parallel Multi-Seed Revision Optimizer
         winner_cand = None
         if before_report.unconnected_count > 0:
-            ms_res = run_multi_seed_optimization(work_board, base_cfg=cfg, original_text=original_text)
+            ms_res = run_multi_seed_optimization(work_board, base_cfg=cfg, original_text=updated_text)
             winner_cand = ms_res.winner
-            if winner_cand.result.output_kicad_pcb:
-                updated_text = winner_cand.result.output_kicad_pcb
-                work_board = PCBParser.from_string(updated_text, filename=board.filename)
-                actions_taken.append(
-                    f"Auto-routed {winner_cand.result.routes_succeeded} missing connections using '{winner_cand.strategy_name}' strategy "
-                    f"({winner_cand.result.tracks_generated} tracks, {winner_cand.result.vias_generated} vias)."
+            if winner_cand and winner_cand.result.output_kicad_pcb:
+                cand_text = winner_cand.result.output_kicad_pcb
+                cand_board = PCBParser.from_string(cand_text, filename=board.filename)
+                cand_drc = DRCEngine.check_board(cand_board)
+                if cand_drc.short_circuit_count <= before_report.short_circuit_count:
+                    updated_text = cand_text
+                    work_board = cand_board
+                    actions_taken.append(
+                        f"Auto-routed {winner_cand.result.routes_succeeded} missing connections using '{winner_cand.strategy_name}' strategy "
+                        f"({winner_cand.result.tracks_generated} tracks, {winner_cand.result.vias_generated} vias)."
+                    )
+                else:
+                    rolled_back_actions.append("Rolled back auto-routing due to new short-circuit violation.")
+            elif ms_res.status == "NO_SAFE_REVISION_AVAILABLE":
+                rolled_back_actions.append(
+                    f"Routing candidates rejected by safety gate: {ms_res.no_safe_revision_reason}"
                 )
 
-        # Step 2: Check post-fix DRC & gather remaining manual issues
+        # Step 2: Repair MIN_WIDTH tracks with DRC verification & rollback
+        min_req_width = float(work_board.design_rules.trace_width_mm)
+        under_width = [t for t in work_board.tracks if t.width_mm < min_req_width - 1e-4]
+        if under_width:
+            pre_widen_drc = DRCEngine.check_board(work_board)
+            widened_text, widen_cnt = widen_underwidth_segments(updated_text, min_req_width, min_req_width)
+            if widen_cnt > 0:
+                widened_board = PCBParser.from_string(widened_text, filename=board.filename)
+                widened_board.design_rules = copy.deepcopy(work_board.design_rules)
+                post_widen_drc = DRCEngine.check_board(widened_board)
+                if (
+                    post_widen_drc.short_circuit_count <= pre_widen_drc.short_circuit_count
+                    and post_widen_drc.clearance_violation_count <= pre_widen_drc.clearance_violation_count
+                    and post_widen_drc.unconnected_count <= pre_widen_drc.unconnected_count
+                ):
+                    updated_text = widened_text
+                    work_board = widened_board
+                    actions_taken.append(
+                        f"Widened {widen_cnt} under-width track segment(s) to {min_req_width:.3f} mm."
+                    )
+                else:
+                    rolled_back_actions.append(
+                        f"Rolled back widening {widen_cnt} track(s): widening caused clearance/short violation."
+                    )
+
+        # Step 3: Remove redundant vias safely with connectivity/DRC check & rollback
+        kept_vias = remove_redundant_vias(list(work_board.vias), list(work_board.tracks), work_board)
+        kept_ids = {id(v) for v in kept_vias}
+        redundant_vias = [v for v in work_board.vias if id(v) not in kept_ids]
+        if redundant_vias:
+            pre_via_drc = DRCEngine.check_board(work_board)
+            pruned_text, pruned_cnt = prune_vias_from_kicad_pcb(updated_text, redundant_vias)
+            if pruned_cnt > 0:
+                pruned_board = PCBParser.from_string(pruned_text, filename=board.filename)
+                pruned_board.design_rules = copy.deepcopy(work_board.design_rules)
+                post_via_drc = DRCEngine.check_board(pruned_board)
+                if (
+                    post_via_drc.unconnected_count <= pre_via_drc.unconnected_count
+                    and post_via_drc.short_circuit_count <= pre_via_drc.short_circuit_count
+                    and post_via_drc.total_violations <= pre_via_drc.total_violations
+                ):
+                    updated_text = pruned_text
+                    work_board = pruned_board
+                    actions_taken.append(f"Removed {pruned_cnt} redundant via(s) safely.")
+                else:
+                    rolled_back_actions.append(
+                        f"Rolled back removal of {pruned_cnt} via(s) due to connectivity/DRC check."
+                    )
+
+        # Step 4: Check final DRC & gather remaining manual issues
         after_report = DRCEngine.check_board(work_board)
         failed_attempts = []
         if winner_cand:
@@ -313,13 +467,17 @@ class AutoFixEngine:
             actions_taken.append("Verified board is already 100% connected with 0 DRC errors.")
 
         return {
+            "status": "completed",
             "fixed": updated_text != original_text,
             "updated_kicad_pcb": updated_text,
+            "proposed_modifications": proposals,
             "actions_taken": actions_taken,
+            "rolled_back_actions": rolled_back_actions,
             "before_metrics": {
                 "completion_percentage": before_report.completion_percentage,
                 "unconnected_count": before_report.unconnected_count,
                 "drc_violation_count": before_report.total_violations,
+                "via_count": len(board.vias),
             },
             "after_metrics": {
                 "completion_percentage": after_report.completion_percentage,
@@ -329,6 +487,6 @@ class AutoFixEngine:
                 "via_count": len(work_board.vias),
             },
             "remaining_issues": post_issues["issues"],
-            "winner_strategy": winner_cand.strategy_name if winner_cand else "verified",
+            "winner_strategy": winner_cand.strategy_name if winner_cand else "auto_fix",
             "failed_attempts": failed_attempts,
         }

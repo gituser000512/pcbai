@@ -322,7 +322,7 @@ class RoutingGrid:
         edge_clearance_mm: float = 0.30,
         allowed_layers: Optional[List[str]] = None,
     ) -> "RoutingGrid":
-        layers = allowed_layers or [l for l in board.copper_layers if l in ("F.Cu", "B.Cu")] or ["F.Cu", "B.Cu"]
+        layers = list(allowed_layers) if allowed_layers else (list(board.copper_layers) if board.copper_layers else ["F.Cu", "B.Cu"])
         b = board.boundary
         grid = cls(b.min_x, b.min_y, b.max_x, b.max_y, res_mm=res_mm, layers=layers)
         grid.copper_stack = board.copper_layers or grid.layers

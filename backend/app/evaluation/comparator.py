@@ -141,7 +141,10 @@ class BoardComparator:
 
         recommendations = []
         if tracks_added == 0 and unconn_opt == 0:
-            recommendations.append("All nets are fully connected. Ground and power nets are satisfied by copper zone pours; no additional tracks were required.")
+            if len(optimized_board.zones) > 0:
+                recommendations.append("All nets are fully connected across tracks and existing copper zone pours; no additional tracks were required.")
+            else:
+                recommendations.append("All nets are already connected by existing copper tracks; no additional tracks were required.")
 
         if comp_opt == 100.0 and drc_tot_opt == 0:
             status = "OPTIMAL"

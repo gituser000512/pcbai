@@ -80,3 +80,7 @@ class RouteResult:
     output_kicad_pcb: Optional[str] = None
     grid_rebuild_count: int = 0
     ripup_transaction_count: int = 0
+    passes_run: int = 1
+    ripped_up_nets: int = 0
+    rerouted_connections: int = 0
+    congestion_history_cells: int = 0

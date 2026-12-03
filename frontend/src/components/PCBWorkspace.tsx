@@ -9,6 +9,7 @@ import type {
   Solution,
   BoardVisibilityState,
   SelectedBoardObject,
+  AutoFixProposal,
 } from "../types";
 import { PixiPCBViewer as PCBViewer } from "./PixiPCBViewer";
 import { resolveDifferentialPairs } from "../utils/diffPairs";
@@ -74,6 +75,9 @@ interface PCBWorkspaceProps {
   boardIssues?: BoardIssuesReport | null;
   isAutoFixing?: boolean;
   onAutoFix?: (solutionId?: string) => void;
+  autoFixPreview?: { solutionId?: string; proposed_modifications: AutoFixProposal[] } | null;
+  onPreviewAutoFix?: (solutionId?: string) => void;
+  onCancelAutoFixPreview?: () => void;
   jobStatus: JobStatus | null;
   jobLogs: string[];
   isRouting: boolean;
@@ -114,6 +118,9 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
   boardIssues = null,
   isAutoFixing = false,
   onAutoFix,
+  autoFixPreview = null,
+  onPreviewAutoFix,
+  onCancelAutoFixPreview,
   jobStatus,
   isRouting,
   routeStrategy,
@@ -910,6 +917,9 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
               boardIssues={boardIssues}
               isAutoFixing={isAutoFixing}
               onAutoFix={onAutoFix}
+              autoFixPreview={autoFixPreview}
+              onPreviewAutoFix={onPreviewAutoFix}
+              onCancelAutoFixPreview={onCancelAutoFixPreview}
               selectedRevIdx={selectedRevIdx}
               onSelectRevIdx={(idx) => {
                 setSelectedRevIdx(idx);
@@ -945,58 +955,73 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
           )}
 
           {/* CENTRAL PCB CANVAS (~50% or expanded) */}
-          <main className="flex-1 relative min-w-0 min-h-0 bg-[#E9EBEE] flex flex-col">
-            {/* Upper-Left Floating Toolbar */}
-            <div className="absolute top-12 left-3 z-10 flex items-center gap-1 bg-[var(--bg-panel)]/95 backdrop-blur-sm border border-[var(--border-default)] rounded-lg p-1 shadow-sm">
-              {[
-                { id: "select" as const, icon: MousePointer2, label: "Selection Tool" },
-                { id: "measure" as const, icon: Ruler, label: "Measurement Tool" },
-                { id: "inspect" as const, icon: Search, label: "Board Inspection Tool" },
-                { id: "display" as const, icon: SlidersHorizontal, label: "Display Options" },
-              ].map((t) => {
-                const Icon = t.icon;
-                return (
-                  <button
-                    key={t.id}
-                    onClick={() => setActiveTool(t.id)}
-                    title={t.label}
-                    className={`p-1.5 rounded-md transition-colors ${
-                      activeTool === t.id
-                        ? "bg-[#FFF7ED] text-[var(--accent-primary)]"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-app)]"
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Unobtrusive Routing Stats Overlay (only when routing starts or completes) */}
-            {hasRoutingActivity && (
-              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-4 bg-[var(--bg-panel)]/95 backdrop-blur-sm border border-[var(--border-default)] rounded-lg px-3.5 py-1.5 text-[12px] shadow-sm">
-                {activeSolution ? (
-                  <>
-                    <span className="text-[var(--text-secondary)]">
-                      Rev <strong className="text-[var(--text-primary)]">{solutions.length - selectedRevIdx}</strong>
-                    </span>
-                    <span className="text-[var(--text-secondary)]">
-                      Vias <strong className="text-[var(--text-primary)]">{activeSolution.metrics.via_count}</strong>
-                    </span>
-                    <span className="text-[var(--text-secondary)]">
-                      Length <strong className="text-[var(--text-primary)]">{activeSolution.metrics.total_wire_length_mm.toFixed(1)}mm</strong>
-                    </span>
-                    <span className="text-[var(--text-secondary)]">
-                      Completion <strong className="text-[var(--text-primary)]">{Math.round(activeSolution.metrics.completion_percentage)}%</strong>
-                    </span>
-                  </>
-                ) : (
-                  <span className="text-[var(--accent-primary)] font-medium">
-                    Routing in progress ({jobStatus?.progress_percentage ?? 0}%)...
-                  </span>
-                )}
+          <main className="flex-1 relative min-w-0 min-h-0 overflow-hidden bg-[#E9EBEE] flex flex-col">
+            {/* Dedicated Non-Overlapping Canvas Toolbar + Routing Stats Bar */}
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[var(--bg-panel)] border-b border-[var(--border-default)] z-10">
+              <div className="flex items-center gap-1 bg-[var(--bg-app)] border border-[var(--border-default)] rounded-lg p-1">
+                {[
+                  { id: "select" as const, icon: MousePointer2, label: "Selection Tool" },
+                  { id: "measure" as const, icon: Ruler, label: "Measurement Tool" },
+                  { id: "inspect" as const, icon: Search, label: "Board Inspection Tool" },
+                  { id: "display" as const, icon: SlidersHorizontal, label: "Display Options" },
+                ].map((t) => {
+                  const Icon = t.icon;
+                  return (
+                    <button
+                      key={t.id}
+                      onClick={() => setActiveTool(t.id)}
+                      title={t.label}
+                      className={`p-1.5 rounded-md transition-colors ${
+                        activeTool === t.id
+                          ? "bg-[#FFF7ED] text-[var(--accent-primary)]"
+                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]"
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </button>
+                  );
+                })}
               </div>
-            )}
+
+              {hasRoutingActivity && (
+                <div className="flex flex-wrap items-center gap-3 bg-[var(--bg-app)] border border-[var(--border-default)] rounded-lg px-3 py-1 text-[12px] max-w-full">
+                  {isRouting || !activeSolution ? (
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-2 h-2 rounded-full bg-[var(--accent-primary)] animate-pulse shrink-0" />
+                      <span className="text-[var(--accent-primary)] font-semibold tabular-nums shrink-0">
+                        Routing {jobStatus?.progress_percentage ?? 0}%
+                      </span>
+                      <div className="w-24 sm:w-36 h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden shrink-0">
+                        <div
+                          className="h-full bg-[var(--accent-primary)] rounded-full transition-all duration-150"
+                          style={{ width: `${Math.max(2, Math.min(100, jobStatus?.progress_percentage ?? 0))}%` }}
+                        />
+                      </div>
+                      {jobStatus?.phase_message && (
+                        <span className="text-[11px] text-[var(--text-secondary)] font-mono truncate max-w-[260px]" title={jobStatus.phase_message}>
+                          {jobStatus.phase_message}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <span className="text-[var(--text-secondary)]">
+                        Rev <strong className="text-[var(--text-primary)]">{solutions.length - selectedRevIdx}</strong>
+                      </span>
+                      <span className="text-[var(--text-secondary)]">
+                        Vias <strong className="text-[var(--text-primary)]">{activeSolution.metrics.via_count}</strong>
+                      </span>
+                      <span className="text-[var(--text-secondary)]">
+                        Length <strong className="text-[var(--text-primary)]">{activeSolution.metrics.total_wire_length_mm.toFixed(1)}mm</strong>
+                      </span>
+                      <span className="text-[var(--text-secondary)]">
+                        Completion <strong className="text-[var(--text-primary)]">{Math.round(activeSolution.metrics.completion_percentage)}%</strong>
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
 
             {/* PCBViewer Canvas */}
             <div className="flex-1 min-h-0">
@@ -1018,7 +1043,7 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
 
             {/* Floating Bottom Toolbar (only when revisions are available) */}
             {solutions.length > 0 && activeSolution && (
-              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-3 bg-[var(--bg-panel)]/95 backdrop-blur-sm border border-[var(--border-default)] rounded-lg px-3 py-2 shadow-md">
+              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 max-w-[calc(100%-24px)] flex flex-wrap items-center justify-center gap-2 bg-[var(--bg-panel)]/95 backdrop-blur-sm border border-[var(--border-default)] rounded-lg px-3 py-2 shadow-md">
                 <div className="flex items-center bg-[var(--bg-app)] border border-[var(--border-default)] rounded-md p-0.5 text-[12px]">
                   <button
                     onClick={() => setViewportMode("original")}
@@ -1087,7 +1112,15 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
                   className="flex items-center gap-1.5 px-3 py-1 bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium rounded-md transition-colors"
                 >
                   <FileDown className="w-3.5 h-3.5" />
-                  Export
+                  Export PCB
+                </a>
+                <a
+                  href={api.getDownloadProjectZipUrl(activeSolution.id, activeBoard.id)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 bg-[#1E293B] hover:bg-[#334155] text-slate-100 border border-[#334155] text-[12px] font-medium rounded-md transition-colors"
+                  title="Download complete KiCad project ZIP (routed .kicad_pcb + companions + DRC & comparison reports)"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  Project ZIP
                 </a>
               </div>
             )}
