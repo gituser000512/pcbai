@@ -262,7 +262,7 @@ export const PCBViewer: React.FC<PCBViewerProps> = ({
     if (planesVisible && geometry.zones && geometry.zones.length > 0) {
       ctx.save();
       geometry.zones.forEach((z) => {
-        z.polygons.forEach((poly) => {
+        (z.polygons ?? []).forEach((poly) => {
           const layerVisible = visibility
             ? visibility.layers[poly.layer] !== false
             : !hiddenLayers[poly.layer];

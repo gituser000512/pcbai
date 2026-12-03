@@ -277,6 +277,7 @@ export interface GeometryData {
       net_id: number;
       net_name: string;
       layers: string[];
+      custom_polygons?: Point[][];
     }>;
   }>;
   tracks: Array<{
@@ -287,6 +288,8 @@ export interface GeometryData {
     width: number;
     layer: string;
     net_id: number;
+    net_name?: string;
+    locked?: boolean;
   }>;
   vias: Array<{
     x: number;
@@ -295,6 +298,8 @@ export interface GeometryData {
     drill: number;
     layers: string[];
     net_id: number;
+    net_name?: string;
+    locked?: boolean;
   }>;
   ratsnest: Array<{
     net_id: number;
@@ -308,7 +313,16 @@ export interface GeometryData {
     net_code: number;
     net_name: string;
     layers: string[];
-    polygons: Array<{
+    layer?: string;
+    is_keepout?: boolean;
+    is_filled?: boolean;
+    outline?: Point[];
+    filled_polygons?: Array<{
+      layer: string;
+      points: Point[];
+      holes?: Point[][];
+    }>;
+    polygons?: Array<{
       layer: string;
       points: Array<[number, number]>;
       holes?: Array<Array<[number, number]>>;
@@ -357,6 +371,12 @@ export interface BoardVisibilityState {
     via_keepouts: boolean;
     placement_keepouts: boolean;
     airwires: boolean;
+    net_names?: boolean;
+    pin_numbers?: boolean;
+    protected_indicators?: boolean;
+    silkscreen?: boolean;
+    fabrication?: boolean;
+    courtyard?: boolean;
   };
   guides: {
     clearance: boolean;

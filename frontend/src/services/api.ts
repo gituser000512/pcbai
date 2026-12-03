@@ -231,6 +231,8 @@ function normGeometry(raw: Record<string, any>): GeometryData {
       width: t.width ?? 0.25,
       layer: t.layer ?? "F.Cu",
       net_id: t.net_code ?? t.net_id ?? 0,
+      net_name: t.net_name ?? "",
+      locked: Boolean(t.locked),
     })),
     vias: (raw.vias ?? []).map((v: Record<string, any>) => ({
       x: v.x ?? 0, y: v.y ?? 0,
@@ -238,6 +240,8 @@ function normGeometry(raw: Record<string, any>): GeometryData {
       drill: v.drill ?? 0.4,
       layers: v.layers ?? [],
       net_id: v.net_code ?? v.net_id ?? 0,
+      net_name: v.net_name ?? "",
+      locked: Boolean(v.locked),
     })),
     ratsnest: (raw.airwires ?? []).map((a: Record<string, any>) => ({
       net_id: a.net_code ?? a.net_id ?? 0,

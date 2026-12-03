@@ -233,17 +233,27 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
     const layerCounts: Record<string, number> = {};
     (geometry.layers || []).forEach((lyr) => {
       layerCounts[lyr] = gndZones.reduce(
-        (acc, z) => acc + z.polygons.filter((p) => p.layer === lyr).length,
+        (acc, z) => acc + (z.polygons ?? []).filter((p) => p.layer === lyr).length,
         0
       );
     });
     const layerSummaryParts = Object.entries(layerCounts)
       .filter(([, cnt]) => cnt > 0)
       .map(([lyr, cnt]) => `${cnt} region${cnt !== 1 ? "s" : ""} on ${lyr}`);
+    const fCuCount = gndZones.reduce(
+      (acc, z) => acc + (z.polygons ?? []).filter((p) => p.layer === "F.Cu").length,
+      0
+    );
+    const bCuCount = gndZones.reduce(
+      (acc, z) => acc + (z.polygons ?? []).filter((p) => p.layer === "B.Cu").length,
+      0
+    );
     return {
       totalZones: zones.length,
       gndZonesCount: gndZones.length,
       layerCounts,
+      fCuCount,
+      bCuCount,
       layerSummaryText: layerSummaryParts.join(", "),
       hasGndPlane: gndZones.length > 0,
       primaryPlaneNet: gndZones[0]?.net_name || "GND",

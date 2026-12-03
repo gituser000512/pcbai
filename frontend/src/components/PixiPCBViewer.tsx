@@ -383,22 +383,79 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
     }
     world.addChild(boardGfx);
 
-    // 2. Filled Copper Zones
+    const netNamesVisible = visibility?.objects?.net_names ?? true;
+    const pinNumbersVisible = visibility?.objects?.pin_numbers ?? true;
+    const protectedVisible = visibility?.objects?.protected_indicators ?? true;
+    const planesOpacity = visibility?.planes_opacity ?? 0.35;
+
+    // 2. Copper Zones (Filled Polygons + Unfilled Zone Boundaries)
     if (planesVisible && geometry.zones && geometry.zones.length > 0) {
       const zonesGfx = new PIXI.Graphics();
       for (const z of geometry.zones) {
-        for (const poly of z.polygons || []) {
-          if (!isLayerVisible(poly.layer)) continue;
-          const pts = poly.points;
-          if (!pts || pts.length < 3) continue;
-          const col = getLayerColorNum(poly.layer, isLight);
-          zonesGfx.moveTo(pts[0][0], pts[0][1]);
+        const isNetMatch = Boolean(activeHighlightNet && z.net_name === activeHighlightNet);
+        const fillAlpha = activeHighlightNet ? (isNetMatch ? Math.min(0.75, planesOpacity + 0.25) : 0.06) : planesOpacity;
+        const filledPolys = z.filled_polygons || [];
+        const legacyPolys = z.polygons || [];
+
+        if (filledPolys.length > 0) {
+          for (const poly of filledPolys) {
+            if (!isLayerVisible(poly.layer)) continue;
+            const pts = poly.points;
+            if (!pts || pts.length < 3) continue;
+            const col = isNetMatch ? 0xfacc15 : getLayerColorNum(poly.layer, isLight);
+            zonesGfx.moveTo(pts[0].x, pts[0].y);
+            for (let i = 1; i < pts.length; i++) {
+              zonesGfx.lineTo(pts[i].x, pts[i].y);
+            }
+            zonesGfx.closePath();
+            zonesGfx.fill({ color: col, alpha: fillAlpha });
+            zonesGfx.stroke({ color: col, width: 0.06, alpha: Math.min(0.8, fillAlpha + 0.2) });
+          }
+        } else if (legacyPolys.length > 0) {
+          for (const poly of legacyPolys) {
+            if (!isLayerVisible(poly.layer)) continue;
+            const pts = poly.points;
+            if (!pts || pts.length < 3) continue;
+            const col = isNetMatch ? 0xfacc15 : getLayerColorNum(poly.layer, isLight);
+            zonesGfx.moveTo(pts[0][0], pts[0][1]);
+            for (let i = 1; i < pts.length; i++) {
+              zonesGfx.lineTo(pts[i][0], pts[i][1]);
+            }
+            zonesGfx.closePath();
+            zonesGfx.fill({ color: col, alpha: fillAlpha });
+            zonesGfx.stroke({ color: col, width: 0.06, alpha: Math.min(0.8, fillAlpha + 0.2) });
+          }
+        } else if (z.outline && z.outline.length >= 3) {
+          // Unfilled zone boundary preview (outline only, never filled)
+          const zLayers = z.layers && z.layers.length > 0 ? z.layers : [z.layer || "F.Cu"];
+          const visibleLayer = zLayers.find((l) => isLayerVisible(l));
+          if (!visibleLayer) continue;
+          const col = isNetMatch ? 0xfacc15 : getLayerColorNum(visibleLayer, isLight);
+          const pts = z.outline;
+          for (let i = 0; i < pts.length; i++) {
+            const p1 = pts[i];
+            const p2 = pts[(i + 1) % pts.length];
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const dist = Math.hypot(dx, dy);
+            const dash = 0.6;
+            const gap = 0.4;
+            const steps = Math.max(1, Math.floor(dist / (dash + gap)));
+            for (let s = 0; s < steps; s++) {
+              const t1 = (s * (dash + gap)) / dist;
+              const t2 = Math.min(1, (s * (dash + gap) + dash) / dist);
+              zonesGfx.moveTo(p1.x + dx * t1, p1.y + dy * t1);
+              zonesGfx.lineTo(p1.x + dx * t2, p1.y + dy * t2);
+            }
+          }
+          zonesGfx.stroke({ color: col, width: 0.08, alpha: 0.75 });
+          // Optional subtle translucent preview for unfilled zone boundaries
+          zonesGfx.moveTo(pts[0].x, pts[0].y);
           for (let i = 1; i < pts.length; i++) {
-            zonesGfx.lineTo(pts[i][0], pts[i][1]);
+            zonesGfx.lineTo(pts[i].x, pts[i].y);
           }
           zonesGfx.closePath();
-          zonesGfx.fill({ color: col, alpha: activeHighlightNet ? 0.08 : 0.14 });
-          zonesGfx.stroke({ color: col, width: 0.08, alpha: 0.25 });
+          zonesGfx.fill({ color: col, alpha: 0.05 });
         }
       }
       world.addChild(zonesGfx);
@@ -413,7 +470,7 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
 
       for (const t of orderedTracks) {
         if (!isLayerVisible(t.layer)) continue;
-        const netName = t.net_id > 0 ? netIdToName.get(t.net_id) : undefined;
+        const netName = t.net_name || (t.net_id > 0 ? netIdToName.get(t.net_id) : undefined);
         const isMatch = Boolean(activeHighlightNet && netName === activeHighlightNet);
         const alpha = activeHighlightNet ? (isMatch ? 1.0 : 0.18) : 0.92;
         const col = isMatch ? 0xfacc15 : getLayerColorNum(t.layer, isLight);
@@ -422,6 +479,14 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
         tracksGfx.moveTo(t.x1, t.y1);
         tracksGfx.lineTo(t.x2, t.y2);
         tracksGfx.stroke({ color: col, width: w, cap: "round", alpha });
+
+        if (protectedVisible && t.locked) {
+          // Subtle lock indicator at midpoint without altering track layer color
+          const mx = (t.x1 + t.x2) / 2;
+          const my = (t.y1 + t.y2) / 2;
+          tracksGfx.circle(mx, my, Math.max(0.06, w * 0.35));
+          tracksGfx.stroke({ color: 0xe2e8f0, width: 0.03, alpha: alpha * 0.85 });
+        }
       }
       world.addChild(tracksGfx);
     }
@@ -495,7 +560,18 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
             continue;
           }
 
-          if (p.shape === "circle" || p.shape === "round") {
+          if (p.shape === "custom" && p.custom_polygons && p.custom_polygons.length > 0) {
+            for (const poly of p.custom_polygons) {
+              if (!poly || poly.length < 3) continue;
+              padsGfx.moveTo(poly[0].x, poly[0].y);
+              for (let i = 1; i < poly.length; i++) {
+                padsGfx.lineTo(poly[i].x, poly[i].y);
+              }
+              padsGfx.closePath();
+              padsGfx.fill({ color: fillCol, alpha });
+              padsGfx.stroke({ color: strokeCol, width: isNetMatch || isSelected ? 0.12 : 0.04, alpha });
+            }
+          } else if (p.shape === "circle" || p.shape === "round") {
             padsGfx.circle(p.x, p.y, p.width / 2);
             padsGfx.fill({ color: fillCol, alpha });
             if (isNetMatch || isSelected) padsGfx.stroke({ color: strokeCol, width: strokeW, alpha });
@@ -526,7 +602,8 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
           }
 
           if (p.type === "thru_hole") {
-            padsGfx.circle(p.x, p.y, Math.max(0.15, p.width / 4));
+            const drillR = Math.max(0.12, ((p as any).drill || p.width / 2) / 2);
+            padsGfx.circle(p.x, p.y, drillR);
             padsGfx.fill({ color: 0x111210, alpha });
           }
         }
@@ -538,14 +615,19 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
     if (viasVisible && geometry.vias && geometry.vias.length > 0) {
       const viasGfx = new PIXI.Graphics();
       for (const v of geometry.vias) {
-        const netName = v.net_id > 0 ? netIdToName.get(v.net_id) : undefined;
+        const netName = v.net_name || (v.net_id > 0 ? netIdToName.get(v.net_id) : undefined);
         const isMatch = Boolean(activeHighlightNet && netName === activeHighlightNet);
         const alpha = activeHighlightNet ? (isMatch ? 1.0 : 0.25) : 1.0;
         const r = (v.size || 0.8) / 2;
-        const dr = (v.drill || 0.4) / 2;
+        const dr = Math.min(r * 0.85, (v.drill || 0.4) / 2);
 
         viasGfx.circle(v.x, v.y, r);
-        viasGfx.fill({ color: isMatch ? 0xfacc15 : 0x94a3b8, alpha: alpha * 0.85 });
+        viasGfx.fill({ color: isMatch ? 0xfacc15 : 0x94a3b8, alpha: alpha * 0.9 });
+        viasGfx.stroke({ color: isMatch ? 0xfef08a : 0x334155, width: 0.03, alpha });
+        if (protectedVisible && v.locked) {
+          viasGfx.circle(v.x, v.y, r + 0.08);
+          viasGfx.stroke({ color: 0x38bdf8, width: 0.06, alpha: alpha * 0.85 });
+        }
         viasGfx.circle(v.x, v.y, dr);
         viasGfx.fill({ color: 0x111210, alpha });
       }
@@ -557,10 +639,10 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
       const ratsGfx = new PIXI.Graphics();
       for (const r of geometry.ratsnest) {
         const isMatch = Boolean(activeHighlightNet && r.net_name === activeHighlightNet);
-        const alpha = activeHighlightNet ? (isMatch ? 0.95 : 0.12) : 0.55;
+        const alpha = activeHighlightNet ? (isMatch ? 0.9 : 0.1) : 0.38;
         ratsGfx.moveTo(r.from.x, r.from.y);
         ratsGfx.lineTo(r.to.x, r.to.y);
-        ratsGfx.stroke({ color: isMatch ? 0xfacc15 : 0x38bdf8, width: 0.08, alpha });
+        ratsGfx.stroke({ color: isMatch ? 0xfacc15 : 0x38bdf8, width: 0.04, alpha });
       }
       world.addChild(ratsGfx);
     }
@@ -581,16 +663,20 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
     // 9. Component Reference Labels (zoom-dependent + de-duplicated)
     const labelsContainer = new PIXI.Container();
     labelsContainerRef.current = labelsContainer;
-    labelsContainer.visible = titlesVisible && scaleRef.current > 3;
-    if (geometry.footprints) {
+    labelsContainer.visible = (titlesVisible || pinNumbersVisible || netNamesVisible) && scaleRef.current > 2.5;
+    const placedCoords: Array<{ x: number; y: number }> = [];
+    const canPlaceLabel = (x: number, y: number, minDist = 1.4) => {
+      if (placedCoords.some((c) => Math.hypot(c.x - x, c.y - y) < minDist)) return false;
+      placedCoords.push({ x, y });
+      return true;
+    };
+
+    if (titlesVisible && geometry.footprints) {
       const seenLabels = new Set<string>();
-      const placedCoords: Array<{ x: number; y: number }> = [];
       for (const fp of geometry.footprints) {
         if (!fp.ref || fp.ref === "G***" || seenLabels.has(fp.ref)) continue;
-        const tooClose = placedCoords.some((c) => Math.hypot(c.x - fp.x, c.y - fp.y) < 1.8);
-        if (tooClose) continue;
+        if (!canPlaceLabel(fp.x, fp.y, 1.8)) continue;
         seenLabels.add(fp.ref);
-        placedCoords.push({ x: fp.x, y: fp.y });
         const txt = new PIXI.Text({
           text: fp.ref,
           style: {
@@ -602,6 +688,72 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
         txt.scale.set(0.013);
         txt.position.set(fp.x - 0.6, fp.y - 0.9);
         labelsContainer.addChild(txt);
+      }
+    }
+
+    if ((pinNumbersVisible || netNamesVisible) && geometry.footprints) {
+      for (const fp of geometry.footprints) {
+        for (const p of fp.pads || []) {
+          const padSize = Math.max(p.width || 0, p.height || 0);
+          if (pinNumbersVisible && p.id && padSize >= 0.45 && canPlaceLabel(p.x, p.y, 0.75)) {
+            const pinTxt = new PIXI.Text({
+              text: String(p.id),
+              style: {
+                fontFamily: "JetBrains Mono, monospace",
+                fontSize: 36,
+                fill: isLight ? 0x0f172a : 0xffffff,
+              },
+            });
+            pinTxt.anchor.set(0.5);
+            pinTxt.scale.set(0.008);
+            pinTxt.position.set(p.x, p.y);
+            labelsContainer.addChild(pinTxt);
+          }
+          if (netNamesVisible && p.net_name && padSize >= 0.85 && canPlaceLabel(p.x, p.y + 0.45, 1.1)) {
+            const netTxt = new PIXI.Text({
+              text: p.net_name,
+              style: {
+                fontFamily: "JetBrains Mono, monospace",
+                fontSize: 32,
+                fill: 0xfacc15,
+              },
+            });
+            netTxt.anchor.set(0.5);
+            netTxt.scale.set(0.0075);
+            netTxt.position.set(p.x, p.y + 0.45);
+            labelsContainer.addChild(netTxt);
+          }
+        }
+      }
+    }
+
+    if (netNamesVisible && geometry.tracks) {
+      for (const t of geometry.tracks) {
+        if (!isLayerVisible(t.layer)) continue;
+        const netName = t.net_name || (t.net_id > 0 ? netIdToName.get(t.net_id) : undefined);
+        if (!netName) continue;
+        const dx = t.x2 - t.x1;
+        const dy = t.y2 - t.y1;
+        const len = Math.hypot(dx, dy);
+        if (len < 3.0) continue;
+        const mx = (t.x1 + t.x2) / 2;
+        const my = (t.y1 + t.y2) / 2;
+        if (!canPlaceLabel(mx, my, 2.2)) continue;
+        let angle = Math.atan2(dy, dx);
+        if (angle > Math.PI / 2 || angle < -Math.PI / 2) angle += Math.PI;
+        const trTxt = new PIXI.Text({
+          text: netName,
+          style: {
+            fontFamily: "JetBrains Mono, monospace",
+            fontSize: 32,
+            fill: 0xe2e8f0,
+          },
+        });
+        trTxt.anchor.set(0.5);
+        trTxt.scale.set(0.0075);
+        trTxt.rotation = angle;
+        trTxt.position.set(mx, my);
+        labelsContainer.addChild(trTxt);
       }
     }
     world.addChild(labelsContainer);

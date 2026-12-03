@@ -1460,6 +1460,10 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
             "layers": p.layers,
             "net_code": p.net_code,
             "net_name": p.net_name,
+            "custom_polygons": [
+                [{"x": pt[0], "y": pt[1]} for pt in poly]
+                for poly in getattr(p, "custom_copper_polygons", [])
+            ],
         }
         for p in b.pads
     ]
@@ -1489,6 +1493,10 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
                     "layers": p.layers,
                     "net_id": p.net_code,
                     "net_name": p.net_name,
+                    "custom_polygons": [
+                        [{"x": pt[0], "y": pt[1]} for pt in poly]
+                        for poly in getattr(p, "custom_copper_polygons", [])
+                    ],
                 }
                 for p in fp.pads
             ],
@@ -1500,8 +1508,11 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
         {
             "net_code": z.net_code,
             "net_name": z.net_name,
+            "layers": z.layers,
             "layer": z.layers[0] if z.layers else "F.Cu",
             "is_keepout": z.is_keepout,
+            "is_filled": bool(z.filled_polygons),
+            "outline": [{"x": pt[0], "y": pt[1]} for pt in getattr(z, "outline", [])],
             "filled_polygons": [
                 {
                     "layer": poly.layer,
@@ -1511,7 +1522,8 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
                 for poly in z.filled_polygons
             ],
         }
-        for z in b.zones
+        for z in getattr(b, "zones", [])
+        if not z.is_keepout
     ]
 
     tracks_data = [
@@ -1523,6 +1535,8 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
             "width": t.width_mm,
             "layer": t.layer,
             "net_code": t.net_code,
+            "net_name": b.nets[t.net_code].name if t.net_code in b.nets else "",
+            "locked": getattr(t, "locked", False),
         }
         for t in b.tracks
     ]
@@ -1535,29 +1549,13 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
             "drill": v.drill_mm,
             "layers": v.layers,
             "net_code": v.net_code,
+            "net_name": b.nets[v.net_code].name if v.net_code in b.nets else "",
+            "locked": getattr(v, "locked", False),
         }
         for v in b.vias
     ]
 
     airwires_data = [asdict(u) for u in drc.unrouted_connections]
-
-    zones_data = [
-        {
-            "net_code": z.net_code,
-            "net_name": z.net_name,
-            "layers": z.layers,
-            "polygons": [
-                {
-                    "layer": zp.layer,
-                    "points": zp.points,
-                    "holes": zp.holes,
-                }
-                for zp in z.filled_polygons
-            ],
-        }
-        for z in getattr(b, "zones", [])
-        if not z.is_keepout and z.filled_polygons
-    ]
 
     keepouts_data = [
         {
@@ -1588,7 +1586,6 @@ async def get_board_geometry(board_id: str, solution_id: Optional[str] = Query(N
         "tracks": tracks_data,
         "vias": vias_data,
         "airwires": airwires_data,
-        "zones": zones_data,
         "keepouts": keepouts_data,
         "drc_violations": [asdict(v) for v in drc.violations],
     }
