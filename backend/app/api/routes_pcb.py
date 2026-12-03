@@ -238,11 +238,20 @@ async def upload_kicad_project(
 @router.get("/pcb")
 async def list_pcbs():
     """List all uploaded/loaded PCB boards."""
+    seen: Dict[str, Dict[str, Any]] = {}
+    for b in StorageService.list_boards():
+        bid = b.get("board_id")
+        if bid:
+            seen[bid] = b
     try:
         from backend.app.services.pcb_service import pcb_service as _pcb_svc
-        return _pcb_svc.list_boards()
+        for b in _pcb_svc.list_boards():
+            bid = b.get("board_id")
+            if bid and bid not in seen:
+                seen[bid] = b
     except Exception:
-        return StorageService.list_boards()
+        pass
+    return sorted(seen.values(), key=lambda b: b.get("uploaded_at", ""), reverse=True)
 
 
 @router.get("/pcb/samples")

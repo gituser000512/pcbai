@@ -10,7 +10,7 @@ if __name__ == "__main__":
     if backend_dir not in sys.path:
         sys.path.insert(0, backend_dir)
     host = os.environ.get("PCBAI_HOST", "0.0.0.0")
-    port = int(os.environ.get("PCBAI_PORT", "8010"))
+    port = int(os.environ.get("PCBAI_PORT", "5174"))
     print("==========================================================")
     print("   PCBai — Native Engineering Hub                         ")
     print("==========================================================")

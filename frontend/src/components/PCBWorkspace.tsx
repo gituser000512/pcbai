@@ -11,6 +11,7 @@ import type {
   SelectedBoardObject,
 } from "../types";
 import { PixiPCBViewer as PCBViewer } from "./PixiPCBViewer";
+import { resolveDifferentialPairs } from "../utils/diffPairs";
 import { DocsAndRulesPanel } from "./DocsAndRulesPanel";
 import { LeftPanel } from "./LeftPanel";
 import { ThemeToggle } from "../context/ThemeContext";
@@ -156,6 +157,8 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
   const [layersOpen, setLayersOpen] = useState<boolean>(true);
   const [objectsOpen, setObjectsOpen] = useState<boolean>(true);
   const [guidesOpen, setGuidesOpen] = useState<boolean>(true);
+  const [diffPairsExpanded, setDiffPairsExpanded] = useState<boolean>(false);
+  const [selectedDiffPair, setSelectedDiffPair] = useState<string | null>(null);
 
   // Canvas floating tool state
   const [activeTool, setActiveTool] = useState<"select" | "measure" | "inspect" | "display">("select");
@@ -327,7 +330,7 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
     guides: {
       clearance: false,
       decoupling: true,
-      diff_pairs: true,
+      diff_pairs: false,
       ratlines: true,
       rulers: true,
       grid: true,
@@ -406,7 +409,7 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
       guides: {
         clearance: false,
         decoupling: true,
-        diff_pairs: true,
+        diff_pairs: false,
         ratlines: true,
         rulers: true,
         grid: true,
@@ -1006,6 +1009,8 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
                 onSelectNet={setSelectedNet}
                 onSelectObject={setSelectedObject}
                 onToggleLayer={toggleLayer}
+                selectedDiffPair={selectedDiffPair}
+                onClearDiffPair={() => setSelectedDiffPair(null)}
                 theme="light"
                 hideHeader={true}
               />
@@ -1255,13 +1260,19 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
                         const visible = visibility.guides ? visibility.guides[guide.key] : true;
                         const Icon = guide.icon;
                         return (
+                          <React.Fragment key={guide.key}>
                           <div
-                            key={guide.key}
                             className="w-full flex items-center justify-between px-2.5 py-1 rounded-md hover:bg-[var(--bg-app)] transition-colors"
                           >
                             <div
-                              onClick={() => toggleGuide(guide.key)}
-                              className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer select-none"
+                              onClick={() => {
+                                if (guide.key === "diff_pairs") {
+                                  setDiffPairsExpanded((v) => !v);
+                                } else {
+                                  toggleGuide(guide.key);
+                                }
+                              }}
+                              className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer select-none"
                             >
                               <Icon className="w-5 h-5 shrink-0" />
                               <span
@@ -1271,6 +1282,11 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
                               >
                                 {guide.label}
                               </span>
+                              {guide.key === "diff_pairs" && (
+                                <span className="ml-auto text-[11px] font-mono text-[var(--text-secondary)]">
+                                  {resolveDifferentialPairs(activeGeometry).length}
+                                </span>
+                              )}
                             </div>
 
                             <button
@@ -1279,12 +1295,35 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
                               title={visible ? `Hide ${guide.label}` : `Show ${guide.label}`}
                             >
                               {visible ? (
-                                <Eye className="w-4 h-4" />
+                                <Eye className="w-3.5 h-3.5 text-emerald-500" />
                               ) : (
-                                <EyeOff className="w-4 h-4 text-slate-400" />
+                                <EyeOff className="w-3.5 h-3.5 opacity-40" />
                               )}
                             </button>
                           </div>
+                          {guide.key === "diff_pairs" && diffPairsExpanded && (() => {
+                            const pairs = resolveDifferentialPairs(activeGeometry);
+                            return (
+                              <div className="pl-7 pr-2 py-1 space-y-0.5">
+                                {pairs.map((dp) => (
+                                  <button
+                                    key={dp.name}
+                                    type="button"
+                                    onClick={() => setSelectedDiffPair(selectedDiffPair === dp.name ? null : dp.name)}
+                                    className={`w-full flex items-center justify-between px-2 py-1 rounded text-xs font-mono transition-colors ${
+                                      selectedDiffPair === dp.name
+                                        ? "bg-red-500/20 text-red-400 ring-1 ring-red-500/40"
+                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-app)]"
+                                    }`}
+                                  >
+                                    <span className="truncate">{dp.name}</span>
+                                    <span className="text-[10px] opacity-75">{dp.pinCount} pins</span>
+                                  </button>
+                                ))}
+                              </div>
+                            );
+                          })()}
+                          </React.Fragment>
                         );
                       })}
                     </div>
