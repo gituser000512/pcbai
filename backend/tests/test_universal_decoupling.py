@@ -117,7 +117,13 @@ def test_real_boards_strf_and_stm32():
         b = PCBParser.from_file(str(strf))
         pairs = resolve_decoupling_pairs(b)
         assert len(pairs) > 0
-        assert all("classification" in p and "confidence" in p and "evidence" in p for p in pairs)
+        for p in pairs:
+            assert p["cap_pad_id"] != ""
+            assert p["ic_pad_id"] != ""
+            assert p["cap_pos"]["x"] != 0.0 or p["cap_pos"]["y"] != 0.0
+            assert p["ic_pos"]["x"] != 0.0 or p["ic_pos"]["y"] != 0.0
+            assert p["distance_mm"] > 0.0
+            assert "classification" in p and "confidence" in p and "evidence" in p
 
     stm32 = Path("data/validation_dataset/STM32F103_CAN/unrouted/STM32_CAN_USB_unrouted.kicad_pcb")
     if stm32.is_file():

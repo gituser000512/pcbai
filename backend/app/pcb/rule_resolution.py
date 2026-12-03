@@ -111,6 +111,8 @@ def _fp_ref(fp: Any) -> str:
 
 
 def _pad_xy(pad: Any) -> tuple[float, float]:
+    if hasattr(pad, "x_mm") and hasattr(pad, "y_mm"):
+        return float(pad.x_mm), float(pad.y_mm)
     pos = getattr(pad, "pos", None)
     if pos is not None:
         return float(getattr(pos, "x", 0.0)), float(getattr(pos, "y", 0.0))
@@ -118,7 +120,13 @@ def _pad_xy(pad: Any) -> tuple[float, float]:
 
 
 def _pad_id(pad: Any) -> str:
-    return str(getattr(pad, "id", None) or getattr(pad, "pin", None) or "")
+    return str(
+        getattr(pad, "pad_id", None)
+        or getattr(pad, "number", None)
+        or getattr(pad, "id", None)
+        or getattr(pad, "pin", None)
+        or ""
+    )
 
 
 def resolve_decoupling_pairs(
