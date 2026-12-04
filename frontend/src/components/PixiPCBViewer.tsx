@@ -531,8 +531,10 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
 
     // 2b. Clearance Envelopes (drawn underneath tracks & vias so copper stays intact and connected segments merge)
     if (clearanceVisible) {
+      const clrGlowGfx = new PIXI.Graphics();
       const clrGfx = new PIXI.Graphics();
-      const CLR_COLOR = 0xfacc15;
+      const CLR_BOUNDARY_COLOR = 0xfacc15;
+      const CLR_GLOW_COLOR = 0xf59e0b;
 
       const getNetClearanceMm = (netName?: string): number | null => {
         const gAny = geometry as any;
@@ -566,14 +568,23 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
         if (targetNet && netName !== targetNet) continue;
         const clrMm = getNetClearanceMm(netName);
         if (clrMm == null) continue;
+        clrGlowGfx.moveTo(t.x1, t.y1);
+        clrGlowGfx.lineTo(t.x2, t.y2);
+        clrGlowGfx.stroke({
+          color: CLR_GLOW_COLOR,
+          width: (t.width || 0.2) + clrMm * 2 + 0.18,
+          cap: "round",
+          join: "round",
+          alpha: 0.35,
+        });
         clrGfx.moveTo(t.x1, t.y1);
         clrGfx.lineTo(t.x2, t.y2);
         clrGfx.stroke({
-          color: CLR_COLOR,
+          color: CLR_BOUNDARY_COLOR,
           width: (t.width || 0.2) + clrMm * 2,
           cap: "round",
           join: "round",
-          alpha: 0.95,
+          alpha: 1.0,
         });
       }
 
@@ -582,10 +593,14 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
         if (targetNet && netName !== targetNet) continue;
         const clrMm = getNetClearanceMm(netName);
         if (clrMm == null) continue;
-        clrGfx.circle(v.x, v.y, (v.size || 0.6) / 2 + clrMm);
-        clrGfx.fill({ color: CLR_COLOR, alpha: 0.95 });
+        const r = (v.size || 0.6) / 2 + clrMm;
+        clrGlowGfx.circle(v.x, v.y, r + 0.09);
+        clrGlowGfx.fill({ color: CLR_GLOW_COLOR, alpha: 0.35 });
+        clrGfx.circle(v.x, v.y, r);
+        clrGfx.fill({ color: CLR_BOUNDARY_COLOR, alpha: 1.0 });
       }
 
+      world.addChild(clrGlowGfx);
       world.addChild(clrGfx);
     }
 
@@ -1183,9 +1198,6 @@ export const PixiPCBViewer: React.FC<PCBViewerProps> = (props) => {
       >
         <div className="flex items-center gap-2">
           <span className="font-mono font-semibold tracking-wider uppercase">{title}</span>
-          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-            WebGL
-          </span>
           {badge && <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${badgeColors}`}>{badge}</span>}
         </div>
 

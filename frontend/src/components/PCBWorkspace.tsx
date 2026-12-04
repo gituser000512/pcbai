@@ -348,7 +348,6 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
   const activeGeometry =
     viewportMode === "routed" && solutionGeometry ? solutionGeometry : geometry;
   const activeSolution = solutions[selectedRevIdx] || solutions[0] || null;
-  const hasRoutingActivity = isRouting || solutions.length > 0;
 
   const toggleLayer = (layer: string) => {
     setVisibility((prev) => ({
@@ -983,42 +982,20 @@ export const PCBWorkspace: React.FC<PCBWorkspaceProps> = ({
                 })}
               </div>
 
-              {hasRoutingActivity && (
+              {!isRouting && activeSolution && (
                 <div className="flex flex-wrap items-center gap-3 bg-[var(--bg-app)] border border-[var(--border-default)] rounded-lg px-3 py-1 text-[12px] max-w-full">
-                  {isRouting || !activeSolution ? (
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-2 h-2 rounded-full bg-[var(--accent-primary)] animate-pulse shrink-0" />
-                      <span className="text-[var(--accent-primary)] font-semibold tabular-nums shrink-0">
-                        Routing {jobStatus?.progress_percentage ?? 0}%
-                      </span>
-                      <div className="w-24 sm:w-36 h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden shrink-0">
-                        <div
-                          className="h-full bg-[var(--accent-primary)] rounded-full transition-all duration-150"
-                          style={{ width: `${Math.max(2, Math.min(100, jobStatus?.progress_percentage ?? 0))}%` }}
-                        />
-                      </div>
-                      {jobStatus?.phase_message && (
-                        <span className="text-[11px] text-[var(--text-secondary)] font-mono truncate max-w-[260px]" title={jobStatus.phase_message}>
-                          {jobStatus.phase_message}
-                        </span>
-                      )}
-                    </div>
-                  ) : (
-                    <>
-                      <span className="text-[var(--text-secondary)]">
-                        Rev <strong className="text-[var(--text-primary)]">{solutions.length - selectedRevIdx}</strong>
-                      </span>
-                      <span className="text-[var(--text-secondary)]">
-                        Vias <strong className="text-[var(--text-primary)]">{activeSolution.metrics.via_count}</strong>
-                      </span>
-                      <span className="text-[var(--text-secondary)]">
-                        Length <strong className="text-[var(--text-primary)]">{activeSolution.metrics.total_wire_length_mm.toFixed(1)}mm</strong>
-                      </span>
-                      <span className="text-[var(--text-secondary)]">
-                        Completion <strong className="text-[var(--text-primary)]">{Math.round(activeSolution.metrics.completion_percentage)}%</strong>
-                      </span>
-                    </>
-                  )}
+                  <span className="text-[var(--text-secondary)]">
+                    Rev <strong className="text-[var(--text-primary)]">{solutions.length - selectedRevIdx}</strong>
+                  </span>
+                  <span className="text-[var(--text-secondary)]">
+                    Vias <strong className="text-[var(--text-primary)]">{activeSolution.metrics.via_count}</strong>
+                  </span>
+                  <span className="text-[var(--text-secondary)]">
+                    Length <strong className="text-[var(--text-primary)]">{activeSolution.metrics.total_wire_length_mm.toFixed(1)}mm</strong>
+                  </span>
+                  <span className="text-[var(--text-secondary)]">
+                    Completion <strong className="text-[var(--text-primary)]">{Math.round(activeSolution.metrics.completion_percentage)}%</strong>
+                  </span>
                 </div>
               )}
             </div>

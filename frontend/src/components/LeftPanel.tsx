@@ -12,6 +12,8 @@ import {
   Minus,
   AlertTriangle,
   Info,
+  Maximize2,
+  Minimize2,
 } from "lucide-react";
 import type {
   BoardMetadata,
@@ -122,6 +124,221 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
 }) => {
   const [showSuggestionsDrawer, setShowSuggestionsDrawer] = useState(false);
   const chatScrollRef = useRef<HTMLDivElement>(null);
+
+  // ─── Sidebar Width, Section Weights, Maximize/Restore & Persistence ───
+  type SectionKey = "revisions" | "anomalies" | "nexus";
+  const LAYOUT_STORAGE_KEY = "pcbai_left_sidebar_layout_v1";
+  const MIN_SIDEBAR_WIDTH = 280;
+  const MAX_SIDEBAR_WIDTH = 640;
+  const MIN_SECTION_HEIGHT: Record<SectionKey, number> = {
+    revisions: 110,
+    anomalies: 120,
+    nexus: 160,
+  };
+
+  const clampSidebarWidth = (w: number) => {
+    const viewportMax = typeof window !== "undefined" ? Math.max(MIN_SIDEBAR_WIDTH, Math.floor(window.innerWidth * 0.55)) : MAX_SIDEBAR_WIDTH;
+    return Math.max(MIN_SIDEBAR_WIDTH, Math.min(Math.min(MAX_SIDEBAR_WIDTH, viewportMax), w));
+  };
+
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed.sidebarWidth === "number" && Number.isFinite(parsed.sidebarWidth)) {
+          return clampSidebarWidth(parsed.sidebarWidth);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 360;
+  });
+
+  const [sectionWeights, setSectionWeights] = useState<Record<SectionKey, number>>(() => {
+    try {
+      const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const w = parsed?.sectionWeights;
+        if (
+          w &&
+          typeof w.revisions === "number" &&
+          typeof w.anomalies === "number" &&
+          typeof w.nexus === "number" &&
+          w.revisions > 0 &&
+          w.anomalies > 0 &&
+          w.nexus > 0
+        ) {
+          return w;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return { revisions: 0.24, anomalies: 0.28, nexus: 0.48 };
+  });
+
+  const [maximizedSection, setMaximizedSection] = useState<SectionKey | null>(null);
+  const preMaximizeOpenRef = useRef<{ revisions: boolean; anomalies: boolean; nexus: boolean } | null>(null);
+
+  // Restore open/collapsed states once on mount if saved
+  const didRestoreOpenRef = useRef(false);
+  useEffect(() => {
+    if (didRestoreOpenRef.current) return;
+    didRestoreOpenRef.current = true;
+    try {
+      const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed.revisionsOpen === "boolean") setRevisionsOpen(parsed.revisionsOpen);
+        if (typeof parsed.anomaliesOpen === "boolean") setAnomaliesOpen(parsed.anomaliesOpen);
+        if (typeof parsed.nexusOpen === "boolean") setNexusOpen(parsed.nexusOpen);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [setRevisionsOpen, setAnomaliesOpen, setNexusOpen]);
+
+  // Persist layout preferences
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        LAYOUT_STORAGE_KEY,
+        JSON.stringify({
+          sidebarWidth,
+          sectionWeights,
+          revisionsOpen,
+          anomaliesOpen,
+          nexusOpen,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [sidebarWidth, sectionWeights, revisionsOpen, anomaliesOpen, nexusOpen]);
+
+  // Keep sidebarWidth valid on window resize
+  useEffect(() => {
+    const onResize = () => {
+      setSidebarWidth((prev) => clampSidebarWidth(prev));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const revisionsSectionRef = useRef<HTMLDivElement>(null);
+  const anomaliesSectionRef = useRef<HTMLDivElement>(null);
+  const nexusSectionRef = useRef<HTMLDivElement>(null);
+  const sectionRefs: Record<SectionKey, React.RefObject<HTMLDivElement | null>> = {
+    revisions: revisionsSectionRef,
+    anomalies: anomaliesSectionRef,
+    nexus: nexusSectionRef,
+  };
+
+  const toggleMaximizeSection = (key: SectionKey) => {
+    if (maximizedSection === key) {
+      // Restore previous open states
+      setMaximizedSection(null);
+      if (preMaximizeOpenRef.current) {
+        setRevisionsOpen(preMaximizeOpenRef.current.revisions);
+        setAnomaliesOpen(preMaximizeOpenRef.current.anomalies);
+        setNexusOpen(preMaximizeOpenRef.current.nexus);
+        preMaximizeOpenRef.current = null;
+      }
+    } else {
+      if (!maximizedSection) {
+        preMaximizeOpenRef.current = {
+          revisions: revisionsOpen,
+          anomalies: anomaliesOpen,
+          nexus: nexusOpen,
+        };
+      }
+      setMaximizedSection(key);
+      if (key === "revisions") setRevisionsOpen(true);
+      if (key === "anomalies") setAnomaliesOpen(true);
+      if (key === "nexus") setNexusOpen(true);
+    }
+  };
+
+  const startWidthResize = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const onMove = (ev: PointerEvent) => {
+      const next = clampSidebarWidth(startWidth + (ev.clientX - startX));
+      setSidebarWidth(next);
+    };
+    const onUp = () => {
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const startSectionResize = (topKey: SectionKey, bottomKey: SectionKey) => (e: React.PointerEvent) => {
+    e.preventDefault();
+    const topEl = sectionRefs[topKey].current;
+    const bottomEl = sectionRefs[bottomKey].current;
+    if (!topEl || !bottomEl) return;
+
+    const startY = e.clientY;
+    const startTopH = topEl.getBoundingClientRect().height;
+    const startBottomH = bottomEl.getBoundingClientRect().height;
+    const combinedH = startTopH + startBottomH;
+    const minTop = MIN_SECTION_HEIGHT[topKey];
+    const minBottom = MIN_SECTION_HEIGHT[bottomKey];
+    if (combinedH <= minTop + minBottom) return;
+
+    const startTopW = sectionWeights[topKey];
+    const startBottomW = sectionWeights[bottomKey];
+    const combinedW = startTopW + startBottomW;
+
+    document.body.style.cursor = "row-resize";
+    document.body.style.userSelect = "none";
+
+    const onMove = (ev: PointerEvent) => {
+      const dy = ev.clientY - startY;
+      const newTopH = Math.max(minTop, Math.min(combinedH - minBottom, startTopH + dy));
+      const ratio = newTopH / combinedH;
+      setSectionWeights((prev) => ({
+        ...prev,
+        [topKey]: Math.max(0.05, combinedW * ratio),
+        [bottomKey]: Math.max(0.05, combinedW * (1 - ratio)),
+      }));
+    };
+    const onUp = () => {
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const getSectionFlexStyle = (key: SectionKey, isOpen: boolean): React.CSSProperties => {
+    if (maximizedSection) {
+      if (maximizedSection === key) {
+        return { flex: "1 1 0px", minHeight: 0 };
+      }
+      return { display: "none" };
+    }
+    if (!isOpen) {
+      return { flex: "0 0 auto" };
+    }
+    return {
+      flex: `${sectionWeights[key]} 1 0px`,
+      minHeight: `${MIN_SECTION_HEIGHT[key]}px`,
+    };
+  };
 
   // Auto-scroll chat to bottom on new messages
   useEffect(() => {
@@ -556,10 +773,13 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   const copperLayersStr = geometry.layers.join(", ");
 
   return (
-    <aside className="w-[26%] min-w-[300px] max-w-[420px] shrink-0 bg-[#0B0F19] text-[#E2E8F0] border-r border-[#1B2233] flex flex-col min-h-0 select-none">
+    <aside
+      style={{ width: `${sidebarWidth}px` }}
+      className="relative shrink-0 bg-[#0B0F19] text-[#E2E8F0] border-r border-[#1B2233] flex flex-col h-full min-h-0 overflow-hidden select-none"
+    >
       {/* Net Inspector Bar (if a net is selected) */}
       {selectedNet && (
-        <div className="px-4 py-2 bg-[#1A1813] border-b border-[#3D3014] flex items-center justify-between text-xs">
+        <div className="shrink-0 px-4 py-2 bg-[#1A1813] border-b border-[#3D3014] flex items-center justify-between text-xs">
           <div className="flex items-center gap-2">
             <span className="text-amber-400 font-semibold">Active Net:</span>
             <span className="font-mono text-amber-300 font-bold">{selectedNet}</span>
@@ -575,33 +795,54 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
       )}
 
       {/* ─── 1. REVISIONS ACCORDION ─── */}
-      <div className="border-b border-[#1B2233]">
-        <div className="px-4 py-3 flex items-center justify-between hover:bg-[#131927] transition-colors cursor-pointer">
+      <div
+        ref={revisionsSectionRef}
+        style={getSectionFlexStyle("revisions", revisionsOpen)}
+        className="border-b border-[#1B2233] flex flex-col min-h-0 overflow-hidden"
+      >
+        <div className="shrink-0 px-4 py-2.5 flex items-center justify-between hover:bg-[#131927] transition-colors cursor-pointer">
           <div
             onClick={() => setRevisionsOpen((v) => !v)}
-            className="flex items-center gap-2.5 flex-1"
+            className="flex items-center gap-2.5 flex-1 min-w-0"
           >
             {revisionsOpen ? (
-              <ChevronDown className="w-4 h-4 text-slate-400" />
+              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
             ) : (
-              <ChevronRight className="w-4 h-4 text-slate-400" />
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
             )}
-            <span className="text-[14px] font-bold text-slate-100 tracking-tight">Revisions</span>
-            <span className="px-2 py-0.5 text-[11px] font-semibold bg-[#182030] border border-[#222B3F] text-slate-400 rounded-full font-mono">
+            <span className="text-[14px] font-bold text-slate-100 tracking-tight truncate">Revisions</span>
+            <span className="px-2 py-0.5 text-[11px] font-semibold bg-[#182030] border border-[#222B3F] text-slate-400 rounded-full font-mono shrink-0">
               {revisionsList.length}
             </span>
           </div>
-          <button
-            type="button"
-            className="p-1 text-slate-400 hover:text-slate-200 transition-colors"
-            title="Revision Options"
-          >
-            <MoreVertical className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleMaximizeSection("revisions");
+              }}
+              className="p-1 text-slate-400 hover:text-slate-200 transition-colors"
+              title={maximizedSection === "revisions" ? "Restore Revisions" : "Maximize Revisions"}
+            >
+              {maximizedSection === "revisions" ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              className="p-1 text-slate-400 hover:text-slate-200 transition-colors"
+              title="Revision Options"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {revisionsOpen && (
-          <div className="px-4 pb-3 pt-1 space-y-2">
+          <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 pt-1 space-y-2">
             {/* Subheader: Routing */}
             <div className="flex items-center justify-between px-1 py-1 text-slate-200">
               <div className="flex items-center gap-2 text-[13px] font-semibold">
@@ -703,20 +944,35 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
         )}
       </div>
 
+      {/* Draggable Divider: Revisions <-> Anomalies (or Nexus if Anomalies collapsed) */}
+      {!maximizedSection && revisionsOpen && (anomaliesOpen || nexusOpen) && (
+        <div
+          onPointerDown={startSectionResize("revisions", anomaliesOpen ? "anomalies" : "nexus")}
+          className="shrink-0 h-1.5 cursor-row-resize bg-[#0B0F19] hover:bg-amber-500/40 active:bg-amber-500/60 transition-colors flex items-center justify-center group"
+          title="Drag to resize section"
+        >
+          <div className="w-8 h-0.5 rounded-full bg-slate-700 group-hover:bg-amber-400 transition-colors" />
+        </div>
+      )}
+
       {/* ─── 2. ANOMALIES ACCORDION ─── */}
-      <div className="border-b border-[#1B2233]">
-        <div className="px-4 py-3 flex items-center justify-between hover:bg-[#131927] transition-colors cursor-pointer">
+      <div
+        ref={anomaliesSectionRef}
+        style={getSectionFlexStyle("anomalies", anomaliesOpen)}
+        className="border-b border-[#1B2233] flex flex-col min-h-0 overflow-hidden"
+      >
+        <div className="shrink-0 px-4 py-2.5 flex items-center justify-between hover:bg-[#131927] transition-colors cursor-pointer">
           <div
             onClick={() => setAnomaliesOpen((v) => !v)}
-            className="flex items-center gap-2 flex-1"
+            className="flex items-center gap-2 flex-1 min-w-0"
           >
             {anomaliesOpen ? (
-              <ChevronDown className="w-4 h-4 text-slate-400" />
+              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
             ) : (
-              <ChevronRight className="w-4 h-4 text-slate-400" />
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
             )}
-            <span className="text-[14px] font-bold text-slate-100 tracking-tight">Anomalies</span>
-            <div className="flex items-center gap-1.5 ml-1">
+            <span className="text-[14px] font-bold text-slate-100 tracking-tight truncate">Anomalies</span>
+            <div className="flex items-center gap-1.5 ml-1 shrink-0">
               <span className="px-1.5 py-0.5 text-[11px] font-bold bg-[#78350F]/40 text-[#F59E0B] border border-[#F59E0B]/30 rounded flex items-center gap-1">
                 <AlertTriangle className="w-3 h-3" />
                 {warningCount}
@@ -727,17 +983,34 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
               </span>
             </div>
           </div>
-          <button
-            type="button"
-            className="p-1 text-slate-400 hover:text-slate-200 transition-colors"
-            title="Filter Anomalies"
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleMaximizeSection("anomalies");
+              }}
+              className="p-1 text-slate-400 hover:text-slate-200 transition-colors"
+              title={maximizedSection === "anomalies" ? "Restore Anomalies" : "Maximize Anomalies"}
+            >
+              {maximizedSection === "anomalies" ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              className="p-1 text-slate-400 hover:text-slate-200 transition-colors"
+              title="Filter Anomalies"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {anomaliesOpen && (
-          <div className="px-3 pb-3 space-y-2.5 max-h-72 overflow-y-auto">
+          <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-2.5">
             {hasRoutingRun && autoFixableCount > 0 && onAutoFix && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#0D1A26] border border-emerald-500/30">
@@ -910,21 +1183,51 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
         )}
       </div>
 
+      {/* Draggable Divider: Anomalies <-> Nexus */}
+      {!maximizedSection && anomaliesOpen && nexusOpen && (
+        <div
+          onPointerDown={startSectionResize("anomalies", "nexus")}
+          className="shrink-0 h-1.5 cursor-row-resize bg-[#0B0F19] hover:bg-amber-500/40 active:bg-amber-500/60 transition-colors flex items-center justify-center group"
+          title="Drag to resize section"
+        >
+          <div className="w-8 h-0.5 rounded-full bg-slate-700 group-hover:bg-amber-400 transition-colors" />
+        </div>
+      )}
+
       {/* ─── 3. NEXUS AI ASSISTANT ACCORDION (Fills remaining panel height) ─── */}
-      <div className="flex-1 flex flex-col min-h-0 relative">
+      <div
+        ref={nexusSectionRef}
+        style={getSectionFlexStyle("nexus", nexusOpen)}
+        className="flex flex-col min-h-0 overflow-hidden relative"
+      >
         <div
           onClick={() => setNexusOpen((v) => !v)}
-          className="px-4 py-3 flex items-center justify-between hover:bg-[#131927] transition-colors cursor-pointer border-b border-[#1B2233] shrink-0"
+          className="px-4 py-2.5 flex items-center justify-between hover:bg-[#131927] transition-colors cursor-pointer border-b border-[#1B2233] shrink-0"
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {nexusOpen ? (
-              <ChevronDown className="w-4 h-4 text-slate-400" />
+              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
             ) : (
-              <ChevronRight className="w-4 h-4 text-slate-400" />
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
             )}
-            <span className="text-[14px] font-bold text-slate-100 tracking-tight">Nexus</span>
+            <span className="text-[14px] font-bold text-slate-100 tracking-tight truncate">Nexus</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleMaximizeSection("nexus");
+              }}
+              className="p-1 text-slate-400 hover:text-slate-200 transition-colors"
+              title={maximizedSection === "nexus" ? "Restore Nexus" : "Maximize Nexus"}
+            >
+              {maximizedSection === "nexus" ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Nexus Online" />
           </div>
         </div>
@@ -932,7 +1235,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
         {nexusOpen && (
           <div className="flex-1 flex flex-col min-h-0 relative bg-[#090D16]">
             {/* Scrollable Conversation / Overview Area */}
-            <div ref={chatScrollRef} className="flex-1 overflow-y-auto p-4 space-y-4">
+            <div ref={chatScrollRef} className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
               {/* Board Overview Card */}
               <div className="space-y-3 text-[13px] leading-relaxed text-slate-300">
                 <h2 className="text-[15px] font-bold text-slate-100 tracking-tight">Board Overview</h2>
@@ -1178,6 +1481,13 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Right-Edge Resizable Width Handle */}
+      <div
+        onPointerDown={startWidthResize}
+        className="absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize hover:bg-amber-500/40 active:bg-amber-500/60 transition-colors z-20"
+        title="Drag to resize sidebar width"
+      />
     </aside>
   );
 };
