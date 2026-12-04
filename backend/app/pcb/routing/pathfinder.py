@@ -41,6 +41,7 @@ def find_path(
     non_preferred_dir_penalty: float = 0.0,
 ) -> Optional[List[Tuple[int, int, int]]]:
     """Find a deterministic path [(layer_idx, gx, gy), ...] using 3D A*."""
+    started = time.perf_counter()
     sx, sy = grid.to_grid(start_x, start_y)
     ex, ey = grid.to_grid(end_x, end_y)
 
@@ -55,6 +56,7 @@ def find_path(
     if not s_indices or not e_indices:
         if stats is not None:
             stats["expansions"] = 0
+            stats["duration_seconds"] = time.perf_counter() - started
         return None
 
     x_distances = [abs(x - ex) for x in range(grid.nx)]
@@ -111,6 +113,7 @@ def find_path(
         if cx == ex and cy == ey and cl in e_indices:
             if stats is not None:
                 stats["expansions"] = expansions
+                stats["duration_seconds"] = time.perf_counter() - started
             path = [current]
             while current in came_from:
                 current = came_from[current]
@@ -163,4 +166,5 @@ def find_path(
 
     if stats is not None:
         stats["expansions"] = expansions
+        stats["duration_seconds"] = time.perf_counter() - started
     return None

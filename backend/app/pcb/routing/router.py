@@ -88,11 +88,31 @@ def route_board(
     cfg = config or RouteConfig()
     t0 = time.perf_counter()
     deadline = t0 + cfg.max_time_seconds
+    telemetry: Dict[str, Any] = {
+        "routing_duration_seconds": 0.0,
+        "grid_construction_seconds": 0.0,
+        "grid_restoration_seconds": 0.0,
+        "connectivity_analysis_seconds": 0.0,
+        "pathfinding_seconds": 0.0,
+        "pathfinding_calls": 0,
+        "astar_expanded_nodes": 0,
+        "pad_escape_attempts": 0,
+        "pad_escape_seconds": 0.0,
+        "ripup_attempts": 0,
+        "ripup_commits": 0,
+        "ripup_rollbacks": 0,
+        "negotiated_passes": 0,
+        "validation_seconds": 0.0,
+        "candidate_evaluation_seconds": 0.0,
+        "remaining_budget": {"work": cfg.max_work_budget, "seconds": cfg.max_time_seconds},
+    }
     grid_rebuild_count = 0
     ripup_transaction_count = 0
 
     work_board = copy.deepcopy(board)
+    phase_t0 = time.perf_counter()
     current_conn = analyze_board_connectivity(work_board, include_pad_keys=True)
+    telemetry["connectivity_analysis_seconds"] += time.perf_counter() - phase_t0
     conn_before = dict(current_conn)
     conn_before["missing_connection_candidates"] = [
         {key: value for key, value in candidate.items() if key not in {"_from_pad_key", "_to_pad_key"}}
@@ -108,6 +128,7 @@ def route_board(
             nc = cfg.rule_manager.resolve_net_constraints(n_info.get("net_name", ""))
             grid_trace_width = max(grid_trace_width, float(getattr(nc, "min_track_width_mm", 0.0) or 0.0))
             grid_clearance = max(grid_clearance, float(getattr(nc, "min_clearance_mm", 0.0) or 0.0))
+    phase_t0 = time.perf_counter()
     grid = RoutingGrid.from_board(
         work_board,
         res_mm=cfg.grid_res_mm,
@@ -116,6 +137,7 @@ def route_board(
         edge_clearance_mm=cfg.edge_clearance_mm,
         allowed_layers=effective_layers,
     )
+    telemetry["grid_construction_seconds"] += time.perf_counter() - phase_t0
     grid_rebuild_count += 1
     base_occupancy = grid.occupancy_snapshot() if cfg.enable_ripup and not cfg.dry_run else None
     inflate = grid_clearance + grid_trace_width / 2.0
@@ -134,10 +156,23 @@ def route_board(
 
     def grid_without_removed_routes() -> RoutingGrid:
         assert base_occupancy is not None
+        phase_t0 = time.perf_counter()
         trial = copy.copy(grid)
         trial.restore_occupancy(base_occupancy)
         mark_generated_copper(trial, generated_tracks, generated_vias)
+        telemetry["grid_restoration_seconds"] += time.perf_counter() - phase_t0
         return trial
+
+    def measured_path(*args: Any, **kwargs: Any) -> Any:
+        stats = kwargs.get("stats")
+        if stats is None:
+            stats = {}
+            kwargs["stats"] = stats
+        result = find_path(*args, **kwargs)
+        telemetry["pathfinding_calls"] += 1
+        telemetry["pathfinding_seconds"] += float(stats.get("duration_seconds", 0.0))
+        telemetry["astar_expanded_nodes"] += int(stats.get("expansions", 0))
+        return result
 
     attempts: List[RouteAttempt] = []
     generated_tracks: List[TrackSegment] = []
@@ -344,8 +379,11 @@ def route_board(
                     failed_pairs.clear()
                     recovery_pending.clear()
                     confirmed_blockers.clear()
+                    telemetry["negotiated_passes"] += 1
                     grid = grid_without_removed_routes()
+                    phase_t0 = time.perf_counter()
                     current_conn = analyze_board_connectivity(work_board, include_pad_keys=True)
+                    telemetry["connectivity_analysis_seconds"] += time.perf_counter() - phase_t0
                     continue
 
             termination_reason = (
@@ -423,7 +461,7 @@ def route_board(
         if path is None:
             path_stats: Dict[str, int] = {}
             remaining_budget = max(1, cfg.max_work_budget - work_used)
-            path = find_path(
+            path = measured_path(
                 grid, *start_xy, l1, *end_xy, l2,
                 net_code=net_id, via_cost=cfg.via_cost, turn_cost=cfg.turn_cost,
                 max_expansions=min(100000, remaining_budget),
@@ -453,6 +491,7 @@ def route_board(
                     break
                 ripups_used += 1
                 ripup_transaction_count += 1
+                telemetry["ripup_attempts"] += 1
                 snapshot = (grid, work_board.tracks, work_board.vias, generated_tracks, generated_vias)
 
                 ripped_tr_ids = {id(t) for t in generated_tracks if t.net_code == best_rip_net}
@@ -465,7 +504,7 @@ def route_board(
                 grid = grid_without_removed_routes()
                 rip_stats: Dict[str, int] = {}
                 rem = max(1, cfg.max_work_budget - work_used)
-                path = find_path(
+                path = measured_path(
                     grid, p1.x_mm, p1.y_mm, l1, p2.x_mm, p2.y_mm, l2,
                     net_code=net_id, via_cost=cfg.via_cost, turn_cost=cfg.turn_cost,
                     max_expansions=min(80000, rem), stats=rip_stats, deadline=deadline,
@@ -476,9 +515,11 @@ def route_board(
                 )
                 work_used += rip_stats.get("expansions", 0)
                 if not path:
+                    telemetry["ripup_rollbacks"] += 1
                     grid, work_board.tracks, work_board.vias, generated_tracks, generated_vias = snapshot
                 else:
                     ripup_rollback = snapshot
+                    telemetry["ripup_commits"] += 1
                     break
 
         escape_failure = ""
@@ -491,12 +532,15 @@ def route_board(
             candidates_by_pad = []
             for pad in (p1, p2):
                 escape_stats: Dict[str, int] = {}
+                telemetry["pad_escape_attempts"] += 1
+                escape_t0 = time.perf_counter()
                 candidates = generate_escape_candidates(
                     work_board, grid, pad, net_id,
                     trace_width_mm=tw, clearance_mm=cl, edge_clearance_mm=cfg.edge_clearance_mm,
                     max_candidates=6, via_dia_mm=vs, via_drill_mm=vd, deadline=deadline,
                     max_work=cfg.max_work_budget - work_used, stats=escape_stats,
                 )
+                telemetry["pad_escape_seconds"] += time.perf_counter() - escape_t0
                 work_used += escape_stats.get("expansions", 0)
                 if not candidates:
                     if time.perf_counter() >= deadline or work_used >= cfg.max_work_budget:
@@ -514,7 +558,7 @@ def route_board(
                         break
                     esc_stats: Dict[str, int] = {}
                     rem_b = max(1, cfg.max_work_budget - work_used)
-                    esc_path = find_path(
+                    esc_path = measured_path(
                         grid, e1.wx, e1.wy, [e1.layer], e2.wx, e2.wy, [e2.layer],
                         net_code=net_id, via_cost=cfg.via_cost, turn_cost=cfg.turn_cost,
                         max_expansions=min(15000, rem_b), stats=esc_stats, deadline=deadline,
@@ -702,7 +746,9 @@ def route_board(
                 generated_vias = cleaned_vias
                 work_board = base_board
 
+    phase_t0 = time.perf_counter()
     conn_after = analyze_board_connectivity(work_board)
+    telemetry["connectivity_analysis_seconds"] += time.perf_counter() - phase_t0
     output_pcb: Optional[str] = None
     if original_text is not None and not cfg.dry_run and (generated_tracks or generated_vias):
         output_pcb = append_routes_to_kicad_pcb(original_text, generated_tracks, generated_vias)
@@ -739,4 +785,8 @@ def route_board(
         output_kicad_pcb=output_pcb,
         grid_rebuild_count=grid_rebuild_count,
         ripup_transaction_count=ripup_transaction_count,
+        telemetry={**telemetry, "routing_duration_seconds": round(time.perf_counter() - t0, 6),
+                   "remaining_budget": {"work": max(0, cfg.max_work_budget - work_used),
+                                        "seconds": max(0.0, deadline - time.perf_counter())},
+                   "termination_reason": termination_reason},
     )

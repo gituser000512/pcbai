@@ -11,6 +11,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import platform
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -48,12 +50,12 @@ def write_json(path, report):
     path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
-def check_kicad(executable, board, report, refill_zones):
+def check_kicad(executable, board, report, refill_zones, timeout_seconds=300.0):
     zone_options = ["--refill-zones"] if refill_zones else []
     subprocess.run(
         [executable, "pcb", "drc", "--format", "json", *zone_options, "--output",
          str(report.resolve()), str(board.resolve())],
-        capture_output=True, text=True, timeout=300, check=True,
+        capture_output=True, text=True, timeout=timeout_seconds, check=True,
     )
     return json.loads(report.read_text(encoding="utf-8"))
 
@@ -70,12 +72,17 @@ def main():
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--cprofile", action="store_true")
     parser.add_argument("--refill-zones", action="store_true", help="Refill zones in KiCad for DRC without saving the board")
+    parser.add_argument("--native-only", action="store_true", help="Run native routing and reparse checks without requiring KiCad CLI")
+    parser.add_argument("--seed", type=int, default=0, help="Recorded deterministic seed (native router is deterministic)")
+    parser.add_argument("--run-timeout", type=float, default=300.0, help="Per-run wall-clock budget; routing also enforces its own deadline")
     args = parser.parse_args()
     if args.grid_res <= 0 or args.repeat < 1 or any(seconds <= 0 for seconds in args.seconds):
         parser.error("Grid resolution, repetition count, and routing budgets must be positive")
     kicad, version = detect_kicad_cli()
-    if not kicad:
-        parser.error("KiCad CLI is required for independent validation")
+    if args.native_only:
+        kicad, version = None, None
+    if not kicad and not args.native_only:
+        parser.error("KiCad CLI is required unless --native-only is specified")
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     context = [path for suffix in (".kicad_pro", ".kicad_dru") if (path := args.board.with_suffix(suffix)).is_file()]
@@ -86,7 +93,10 @@ def main():
         project_path=next((path for path in context if path.suffix == ".kicad_pro"), None),
         dru_path=next((path for path in context if path.suffix == ".kicad_dru"), None),
     )
-    source_drc = check_kicad(kicad, args.board, args.output_dir / "input.drc.json", args.refill_zones)
+    source_drc = check_kicad(kicad, args.board, args.output_dir / "input.drc.json", args.refill_zones, args.run_timeout) if kicad else None
+
+    def run_route():
+        return route_board(board, config, original_text)
 
     for seconds in args.seconds:
         for repetition in range(1, args.repeat + 1):
@@ -100,22 +110,31 @@ def main():
             )
             if args.cprofile:
                 profiler = cProfile.Profile()
-                result = profiler.runcall(route_board, board, config, original_text)
+                result = profiler.runcall(run_route)
                 profiler.dump_stats(str(args.output_dir / f"{prefix}.prof"))
             else:
-                result = route_board(board, config, original_text)
+                started = time.perf_counter()
+                result = run_route()
+                wall_seconds = time.perf_counter() - started
             output = args.output_dir / f"{prefix}.kicad_pcb"
             output.write_text(result.output_kicad_pcb or original_text, encoding="utf-8")
             for path in context:
                 shutil.copy2(path, output.with_suffix(path.suffix))
             routed = PCBParser.from_file(output)
             connectivity = analyze_board_connectivity(routed)
-            routed_drc = check_kicad(kicad, output, output.with_suffix(".drc.json"), args.refill_zones)
-            delta = violation_counts(routed_drc) - violation_counts(source_drc)
+            routed_drc = check_kicad(kicad, output, output.with_suffix(".drc.json"), args.refill_zones, args.run_timeout) if kicad else None
+            delta = violation_counts(routed_drc) - violation_counts(source_drc) if routed_drc and source_drc else Counter()
+            telemetry = getattr(result, "telemetry", {})
             report = {
+                "git_commit_sha": subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip(),
                 "board_sha256": hashlib.sha256(args.board.read_bytes()).hexdigest(),
                 "config": vars(config),
+                "seed": args.seed,
+                "environment": {"python": sys.version, "platform": platform.platform()},
                 "seconds": result.duration_seconds,
+                "wall_seconds": locals().get("wall_seconds", result.duration_seconds),
+                "run_timeout_seconds": args.run_timeout,
+                "run_within_timeout": locals().get("wall_seconds", result.duration_seconds) <= args.run_timeout,
                 "expansions": result.work_used,
                 "termination": result.termination_reason,
                 "successful_attempts": result.routes_succeeded,
@@ -127,11 +146,13 @@ def main():
                 "trace_length_mm": round(routed.total_track_length_mm, 4),
                 "grid_rebuilds": result.grid_rebuild_count,
                 "ripup_transactions": result.ripup_transaction_count,
+                "telemetry": telemetry,
                 "copper_sha256": copper_digest(routed),
                 "kicad_version": version,
                 "kicad_refilled_zones": args.refill_zones,
-                "kicad_unconnected": len(routed_drc.get("unconnected_items", [])),
-                "kicad_violations": len(routed_drc["violations"]),
+                "kicad_available": bool(kicad),
+                "kicad_unconnected": len(routed_drc.get("unconnected_items", [])) if routed_drc else None,
+                "kicad_violations": len(routed_drc["violations"]) if routed_drc else None,
                 "kicad_new_violations": [[*key, count] for key, count in sorted(delta.items())],
                 "remaining_connections": connectivity["missing_connection_candidates"],
                 "failed_attempts": [vars(a) for a in result.attempts if not a.success],

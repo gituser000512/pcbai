@@ -209,6 +209,18 @@ def test_negotiated_pass_keeps_ripup_budget_and_reuses_base_grid(monkeypatch):
     assert res.grid_rebuild_count == 1
 
 
+def test_route_result_exposes_bounded_execution_telemetry():
+    board = _make_board()
+    board.footprints.append(_fp("U1", [_pad("1", 10.0, 10.0), _pad("2", 20.0, 10.0)]))
+    res = route_board(board, RouteConfig(max_time_seconds=5, max_work_budget=100_000))
+    assert res.telemetry["routing_duration_seconds"] >= 0.0
+    assert res.telemetry["grid_construction_seconds"] >= 0.0
+    assert res.telemetry["pathfinding_calls"] >= 1
+    assert res.telemetry["astar_expanded_nodes"] == res.work_used
+    assert res.telemetry["remaining_budget"]["work"] == 100_000 - res.work_used
+    assert res.telemetry["termination_reason"] == res.termination_reason
+
+
 def test_trackball_routes_under_deterministic_budget():
     from app.pcb.parser import PCBParser
     tb_path = Path(__file__).resolve().parents[2] / "sample_boards" / "lambdakb__trackball-lt6c__lt6c-pcb" / "unrouted.kicad_pcb"

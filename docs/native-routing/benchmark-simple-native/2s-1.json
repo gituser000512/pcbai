@@ -1,0 +1,114 @@
+{
+  "git_commit_sha": "581d5dc910f76cd62f2a7d7fe08f422629a56458",
+  "board_sha256": "77d5029e3c4691e71a6432f6c81a5c1cb16fbebded215ce63d53ba4af0e51e92",
+  "config": {
+    "grid_res_mm": 0.25,
+    "trace_width_mm": 0.2,
+    "via_size_mm": 0.6,
+    "via_drill_mm": 0.3,
+    "clearance_mm": 0.2,
+    "edge_clearance_mm": 0.3,
+    "via_cost": 10.0,
+    "turn_cost": 0.5,
+    "allowed_layers": [
+      "F.Cu",
+      "B.Cu"
+    ],
+    "selected_net_ids": null,
+    "max_time_seconds": 2.0,
+    "max_work_budget": 6000000,
+    "max_routes": 400,
+    "enable_ripup": true,
+    "max_ripups": 25,
+    "pathfinder_max_passes": 3,
+    "layer_bias": null,
+    "non_preferred_dir_penalty": 0.75,
+    "adaptive_width_fallback": true,
+    "strategy_name": "balanced",
+    "dry_run": false,
+    "rule_manager": null,
+    "protected_net_names": null
+  },
+  "seed": 0,
+  "environment": {
+    "python": "3.12.0 (tags/v3.12.0:0fb18b0, Oct  2 2023, 13:03:39) [MSC v.1935 64 bit (AMD64)]",
+    "platform": "Windows-11-10.0.26300-SP0"
+  },
+  "seconds": 2.103,
+  "wall_seconds": 2.10691410000436,
+  "run_timeout_seconds": 10.0,
+  "run_within_timeout": true,
+  "expansions": 16187,
+  "termination": "safety_timeout",
+  "successful_attempts": 2,
+  "input_missing_connections": 3,
+  "missing_connections": 1,
+  "incomplete_nets": 1,
+  "tracks": 6,
+  "vias": 0,
+  "trace_length_mm": 57.5563,
+  "grid_rebuilds": 1,
+  "ripup_transactions": 0,
+  "telemetry": {
+    "routing_duration_seconds": 2.102842,
+    "grid_construction_seconds": 0.05611180001869798,
+    "grid_restoration_seconds": 0.0,
+    "connectivity_analysis_seconds": 0.0008063999703153968,
+    "pathfinding_seconds": 1.2964922999381088,
+    "pathfinding_calls": 7,
+    "astar_expanded_nodes": 16187,
+    "pad_escape_attempts": 2,
+    "pad_escape_seconds": 0.4891143999993801,
+    "ripup_attempts": 0,
+    "ripup_commits": 0,
+    "ripup_rollbacks": 0,
+    "negotiated_passes": 0,
+    "validation_seconds": 0.0,
+    "candidate_evaluation_seconds": 0.0,
+    "remaining_budget": {
+      "work": 5983813,
+      "seconds": 0.0
+    },
+    "termination_reason": "safety_timeout"
+  },
+  "copper_sha256": "d473a6374dab93a4e725010a6d4e733b9d3d249279d730e6e4c4c6567b7aa7f4",
+  "kicad_version": null,
+  "kicad_refilled_zones": false,
+  "kicad_available": false,
+  "kicad_unconnected": null,
+  "kicad_violations": null,
+  "kicad_new_violations": [],
+  "remaining_connections": [
+    {
+      "net_id": 2,
+      "net_name": "NET2",
+      "from_ref": "PC2",
+      "from_pad": "1",
+      "to_ref": "PD2",
+      "to_pad": "1",
+      "from_pos": {
+        "x": 10.0,
+        "y": 20.0
+      },
+      "to_pos": {
+        "x": 40.0,
+        "y": 20.0
+      },
+      "distance_mm": 30.0
+    }
+  ],
+  "failed_attempts": [
+    {
+      "net_id": 2,
+      "net_name": "NET2",
+      "from_ref": "PC2",
+      "from_pad": "1",
+      "to_ref": "PD2",
+      "to_pad": "1",
+      "success": false,
+      "reason": "No geometric path found",
+      "tracks_added": 0,
+      "vias_added": 0
+    }
+  ]
+}
