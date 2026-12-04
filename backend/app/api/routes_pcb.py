@@ -945,6 +945,8 @@ async def route_pcb(board_id: str, req: RouteRequest = RouteRequest()):
                 msg_text = f"NO_SAFE_REVISION_AVAILABLE: {no_safe_reason or 'All candidates violated safety constraints.'}"
             elif res.tracks_generated == 0 and res.nets_still_incomplete == 0:
                 msg_text = f"All {res.connectivity_after.get('total_nets', 0)} nets are already fully connected (ground/power nets are satisfied by copper zones). 0 new tracks required."
+            elif res.nets_still_incomplete > 0:
+                msg_text = f"Partially routed: {res.tracks_generated} tracks and {res.vias_generated} vias generated ({res.nets_still_incomplete} nets still incomplete)."
             else:
                 msg_text = f"Routing complete: {res.tracks_generated} tracks and {res.vias_generated} vias generated."
 

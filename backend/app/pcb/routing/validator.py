@@ -218,20 +218,20 @@ def validate_route(
             if (not k_layers or tr.layer in k_layers) and tr_poly.intersects(k_poly):
                 return False, f"Track on {tr.layer} violates keepout zone"
 
+        tr_minx, tr_miny, tr_maxx, tr_maxy = tr_poly.bounds
+
         for otr in board.tracks:
             if otr.net_code != net_code and otr.layer == tr.layer:
-                minx, miny, maxx, maxy = tr_poly.bounds
                 ominx = min(otr.x1_mm, otr.x2_mm) - otr.width_mm / 2.0 - clearance_mm
                 omaxx = max(otr.x1_mm, otr.x2_mm) + otr.width_mm / 2.0 + clearance_mm
                 ominy = min(otr.y1_mm, otr.y2_mm) - otr.width_mm / 2.0 - clearance_mm
                 omaxy = max(otr.y1_mm, otr.y2_mm) + otr.width_mm / 2.0 + clearance_mm
-                if maxx < ominx or minx > omaxx or maxy < ominy or miny > omaxy:
+                if tr_maxx < ominx or tr_minx > omaxx or tr_maxy < ominy or tr_miny > omaxy:
                     continue
                 err = _check_clearance(tr_poly, _track_polygon(otr), clearance_mm, tol, f"track on net {otr.net_code}")
                 if err:
                     return False, err
 
-        tr_minx, tr_miny, tr_maxx, tr_maxy = tr_poly.bounds
         pad_margin = max(clearance_mm, hole_clearance_mm)
         for reference, pad, (minx, miny, maxx, maxy), custom in pad_obstacles:
             if tr_maxx < minx - pad_margin or tr_minx > maxx + pad_margin or tr_maxy < miny - pad_margin or tr_miny > maxy + pad_margin:

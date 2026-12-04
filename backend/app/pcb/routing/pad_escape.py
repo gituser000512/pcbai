@@ -458,16 +458,23 @@ def generate_escape_candidates(
 
     # 4. Adaptive local fine-grid search (0.125 mm, then 0.0625 mm)
     if not candidates:
-        for fine_res in (0.125, 0.0625):
-            candidates = _local_fine_escape(
-                board, grid, pad, net_code, pad_layers,
-                trace_width_mm=trace_width_mm, clearance_mm=clearance_mm,
-                edge_clearance_mm=edge_clearance_mm, max_candidates=max_candidates,
-                fine_res_mm=fine_res,
-                via_dia_mm=via_dia_mm, via_drill_mm=via_drill_mm,
-                deadline=deadline, max_work=max_work, stats=stats,
-            )
+        fine_widths = [trace_width_mm]
+        if min_track_width_mm is not None and 0 < min_track_width_mm < trace_width_mm:
+            fine_widths.append(min_track_width_mm)
+        for tw in fine_widths:
+            for fine_res in (0.125, 0.0625):
+                candidates = _local_fine_escape(
+                    board, grid, pad, net_code, pad_layers,
+                    trace_width_mm=tw, clearance_mm=clearance_mm,
+                    edge_clearance_mm=edge_clearance_mm, max_candidates=max_candidates,
+                    fine_res_mm=fine_res,
+                    via_dia_mm=via_dia_mm, via_drill_mm=via_drill_mm,
+                    deadline=deadline, max_work=max_work, stats=stats,
+                )
+                if candidates:
+                    break
             if candidates:
+                break
                 break
 
     return _diversify_candidates(

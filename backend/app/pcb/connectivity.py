@@ -226,33 +226,73 @@ def _analyze_single_net(
     pad_layers = [_expand_layers(p.layers, copper_layers) for _, p, _ in net_pads]
     via_layers = [via_copper_layers(v.layers, copper_layers) for v in net_vias]
 
+    # Precompute AABBs for tracks and pads to skip non-overlapping pairs in O(1)
+    pad_aabb = [
+        (
+            p.x_mm - max(p.width_mm, p.height_mm) / 2.0 - GEOM_TOL_MM,
+            p.y_mm - max(p.width_mm, p.height_mm) / 2.0 - GEOM_TOL_MM,
+            p.x_mm + max(p.width_mm, p.height_mm) / 2.0 + GEOM_TOL_MM,
+            p.y_mm + max(p.width_mm, p.height_mm) / 2.0 + GEOM_TOL_MM,
+        )
+        for _, p, _ in net_pads
+    ]
+    track_aabb = [
+        (
+            min(tr.x1_mm, tr.x2_mm) - tr.width_mm / 2.0 - GEOM_TOL_MM,
+            min(tr.y1_mm, tr.y2_mm) - tr.width_mm / 2.0 - GEOM_TOL_MM,
+            max(tr.x1_mm, tr.x2_mm) + tr.width_mm / 2.0 + GEOM_TOL_MM,
+            max(tr.y1_mm, tr.y2_mm) + tr.width_mm / 2.0 + GEOM_TOL_MM,
+        )
+        for tr in net_tracks
+    ]
+
     # 1. Pad <-> Track
     for pi, (_, pad, rot_deg) in enumerate(net_pads):
+        px0, py0, px1, py1 = pad_aabb[pi]
+        p_layers = pad_layers[pi]
         for ti, tr in enumerate(net_tracks):
-            if tr.layer in pad_layers[pi] and _segment_touches_pad(tr, pad, rot_deg):
+            if tr.layer not in p_layers:
+                continue
+            tx0, ty0, tx1, ty1 = track_aabb[ti]
+            if tx1 < px0 or tx0 > px1 or ty1 < py0 or ty0 > py1:
+                continue
+            if _segment_touches_pad(tr, pad, rot_deg):
                 uf.union(pi, n_p + ti)
 
     # 2. Track <-> Track (same layer)
     for i in range(n_t):
+        t1 = net_tracks[i]
+        ax0, ay0, ax1, ay1 = track_aabb[i]
         for j in range(i + 1, n_t):
-            t1, t2 = net_tracks[i], net_tracks[j]
-            if t1.layer == t2.layer:
-                dist = _segment_to_segment_dist(
-                    t1.x1_mm, t1.y1_mm, t1.x2_mm, t1.y2_mm,
-                    t2.x1_mm, t2.y1_mm, t2.x2_mm, t2.y2_mm,
-                )
-                if dist <= (t1.width_mm + t2.width_mm) / 2.0 + GEOM_TOL_MM:
-                    uf.union(n_p + i, n_p + j)
+            t2 = net_tracks[j]
+            if t1.layer != t2.layer:
+                continue
+            bx0, by0, bx1, by1 = track_aabb[j]
+            if bx1 < ax0 or bx0 > ax1 or by1 < ay0 or by0 > ay1:
+                continue
+            dist = _segment_to_segment_dist(
+                t1.x1_mm, t1.y1_mm, t1.x2_mm, t1.y2_mm,
+                t2.x1_mm, t2.y1_mm, t2.x2_mm, t2.y2_mm,
+            )
+            if dist <= (t1.width_mm + t2.width_mm) / 2.0 + GEOM_TOL_MM:
+                uf.union(n_p + i, n_p + j)
 
     # 3. Via <-> Track (within via layer span)
     for vi, via in enumerate(net_vias):
+        vr = via.size_mm / 2.0 + GEOM_TOL_MM
+        vx0, vy0, vx1, vy1 = via.x_mm - vr, via.y_mm - vr, via.x_mm + vr, via.y_mm + vr
+        v_layers = via_layers[vi]
         for ti, tr in enumerate(net_tracks):
-            if tr.layer in via_layers[vi]:
-                dist = _point_to_segment_dist(
-                    via.x_mm, via.y_mm, tr.x1_mm, tr.y1_mm, tr.x2_mm, tr.y2_mm
-                )
-                if dist <= (via.size_mm / 2.0) + (tr.width_mm / 2.0) + GEOM_TOL_MM:
-                    uf.union(n_p + n_t + vi, n_p + ti)
+            if tr.layer not in v_layers:
+                continue
+            tx0, ty0, tx1, ty1 = track_aabb[ti]
+            if tx1 < vx0 or tx0 > vx1 or ty1 < vy0 or ty0 > vy1:
+                continue
+            dist = _point_to_segment_dist(
+                via.x_mm, via.y_mm, tr.x1_mm, tr.y1_mm, tr.x2_mm, tr.y2_mm
+            )
+            if dist <= (via.size_mm / 2.0) + (tr.width_mm / 2.0) + GEOM_TOL_MM:
+                uf.union(n_p + n_t + vi, n_p + ti)
 
     # 4. Via <-> Pad (shared copper layer)
     for vi, via in enumerate(net_vias):
